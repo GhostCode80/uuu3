@@ -3,7 +3,6 @@ package com.example.torrent
 import com.example.data.FileLifecycleStage
 import com.example.data.TorrentFileEntity
 import com.example.data.TorrentFilePriority
-import com.example.data.isOverTeraBoxSingleFileLimit
 import com.example.protocol.TeraBoxCloudProvider
 import org.libtorrent4j.Priority
 
@@ -87,14 +86,13 @@ object TraditionalScheduler {
                 f.cloudUploaded ||
                     idx in uploadedLedgerIndices ||
                     stage.isDownloadDoneOrLater ||
-                    stage == FileLifecycleStage.SKIPPED ||
                     (f.sizeBytes > 0L && f.downloadedBytes >= f.sizeBytes)
             val blockedBySafety =
                 f.isEffectivePadding ||
                     f.priorityEnum == TorrentFilePriority.SKIP ||
                     f.quarantined ||
                     f.remoteConflict ||
-                    (config.downloadToCloud && config.targetIsTeraBox && isOverTeraBoxSingleFileLimit(f.sizeBytes)) ||
+                    (config.downloadToCloud && config.targetIsTeraBox && f.sizeBytes > TeraBoxCloudProvider.MAX_SINGLE_FILE_BYTES) ||
                     (config.skipSidecarMetadata && SrtfScheduler.isSidecarMetadataFile(f.fileName))
 
             if (alreadyDone || blockedBySafety) {
@@ -121,7 +119,11 @@ object TraditionalScheduler {
         for (f in selected) {
             val idx = f.fileIndex
             if (idx in priorities.indices) {
-                priorities[idx] = if (f.priorityEnum == TorrentFilePriority.HIGH) Priority.SEVEN else Priority.DEFAULT
+                priorities[idx] = when (f.priorityEnum) {
+                    TorrentFilePriority.MAX -> Priority.TOP_PRIORITY
+                    TorrentFilePriority.HIGH -> Priority.SIX
+                    else -> Priority.DEFAULT
+                }
                 activeIndices.add(idx)
             }
         }

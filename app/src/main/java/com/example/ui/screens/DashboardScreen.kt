@@ -66,6 +66,9 @@ import com.example.ui.theme.GlassTextSecondary
 import androidx.compose.material.icons.outlined.WarningAmber
 import com.example.data.FileLifecycleStage
 import com.example.ui.theme.GlassViolet
+import com.example.torrent.ProfileSwitchState
+import com.example.torrent.TorrentEngineProfile
+import com.example.ui.components.EngineProfileToggleBar
 import com.example.workers.UploadSchedulerState
 import java.util.Locale
 
@@ -90,6 +93,9 @@ fun DashboardScreen(
     progressByTorrentId: Map<String, TorrentProgressMetrics> = emptyMap(),
     freeInternalBytes: Long = 0L,
     uploadSchedulerState: UploadSchedulerState = UploadSchedulerState(),
+    activeEngineProfile: TorrentEngineProfile = TorrentEngineProfile.SEQUENTIAL,
+    profileSwitchState: ProfileSwitchState = ProfileSwitchState.Idle,
+    onSwitchEngineProfile: (TorrentEngineProfile) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val activeTorrents = remember(torrents) {
@@ -154,6 +160,16 @@ fun DashboardScreen(
                     modifier = Modifier.testTag("dashboard_turtle_toggle")
                 )
             }
+        }
+
+        // Dual Torrent Engine Profile Switcher (live, zero-interruption)
+        item(key = "dashboard_engine_profile_toggle") {
+            EngineProfileToggleBar(
+                activeProfile = activeEngineProfile,
+                switchState = profileSwitchState,
+                onSelectProfile = onSwitchEngineProfile,
+                showDescription = true
+            )
         }
 
         // Active Task Banner

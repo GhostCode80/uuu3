@@ -37,7 +37,7 @@ import com.example.torrent.TorrentEngineProfile
 import com.example.ui.theme.AirAmber
 import com.example.ui.theme.AirTeal
 import com.example.ui.theme.GlassCyan
-import com.example.ui.theme.GlassSurfaceBorder
+import com.example.ui.theme.GlassBorderTop
 
 /**
  * Shared segmented toggle `[ Sequential ] [ Traditional ]` with live zero-interruption
@@ -67,7 +67,7 @@ fun EngineProfileToggleBar(
         Surface(
             shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-            border = BorderStroke(1.dp, GlassSurfaceBorder),
+            border = BorderStroke(1.dp, GlassBorderTop),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(

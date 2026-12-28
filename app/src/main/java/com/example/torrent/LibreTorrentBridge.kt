@@ -102,7 +102,7 @@ object LibreTorrentBridge {
         val dn = displayName.trim()
         val base = "magnet:?xt=urn:btih:$clean"
         val withName = if (dn.isNotBlank()) "$base&dn=${Uri.encode(dn)}" else base
-        val trackers = TorrentTrackers.PUBLIC_TRACKERS.take(6).joinToString("") { "&tr=${Uri.encode(it)}" }
+        val trackers = TorrentTrackers.FAST_PUBLIC_TRACKERS.take(6).joinToString("") { "&tr=${Uri.encode(it)}" }
         return "$withName$trackers"
     }
 }

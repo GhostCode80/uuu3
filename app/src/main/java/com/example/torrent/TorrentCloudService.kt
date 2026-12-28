@@ -129,6 +129,8 @@ class TorrentCloudService : Service() {
     private val lastTraditionalSigByTorrent = ConcurrentHashMap<String, Int>()
     private val profileHandoverMutex = Mutex()
     private val fileCompletionLocks = ConcurrentHashMap<String, Mutex>()
+    @Volatile
+    private var explicitProfileSwitchRequested = false
     private var lastAppliedProfile: TorrentEngineProfile? = null
     private var lastAppliedTradActiveLimit = -1
     private var lastAppliedTradActiveDownloads = -1
@@ -443,6 +445,7 @@ class TorrentCloudService : Service() {
             ACTION_SWITCH_PROFILE -> {
                 val raw = intent.getStringExtra(EXTRA_PROFILE) ?: intent.getStringExtra(EXTRA_TEXT_1)
                 val target = TorrentEngineProfile.fromStored(raw)
+                explicitProfileSwitchRequested = true
                 scope.launch { switchEngineProfile(target) }
             }
             ACTION_BOOT_RESUME -> scope.launch {
@@ -485,18 +488,25 @@ class TorrentCloudService : Service() {
                     enableWifiLock = keepAwake
                 )
                 // Recover cleanly if a previous profile handover was interrupted by process death
-                val confirmedProfile = TorrentEngineProfile.fromStored(prefs.torrentEngineProfile)
-                if (prefs.pendingTorrentEngineProfile.isNotBlank()) {
-                    val interrupted = prefs.pendingTorrentEngineProfile
-                    app.preferencesRepository.setPendingTorrentEngineProfile("")
-                    AppEventLogger.warn(
-                        EventCategory.PROFILE_SWITCH,
-                        "Recovered interrupted switch (pending=$interrupted) — restored confirmed profile ${confirmedProfile.label}"
-                    )
+                val confirmedProfile = profileHandoverMutex.withLock {
+                    if (explicitProfileSwitchRequested) {
+                        _activeEngineProfile.value
+                    } else {
+                        val stored = TorrentEngineProfile.fromStored(prefs.torrentEngineProfile)
+                        if (prefs.pendingTorrentEngineProfile.isNotBlank()) {
+                            val interrupted = prefs.pendingTorrentEngineProfile
+                            app.preferencesRepository.setPendingTorrentEngineProfile("")
+                            AppEventLogger.warn(
+                                EventCategory.PROFILE_SWITCH,
+                                "Recovered interrupted switch (pending=$interrupted) — restored confirmed profile ${stored.label}"
+                            )
+                        }
+                        _activeEngineProfile.value = stored
+                        _profileSwitchState.value = ProfileSwitchState.Active(stored)
+                        lastAppliedProfile = stored
+                        stored
+                    }
                 }
-                _activeEngineProfile.value = confirmedProfile
-                _profileSwitchState.value = ProfileSwitchState.Active(confirmedProfile)
-                lastAppliedProfile = confirmedProfile
 
                 val existing = app.database.torrentDao().getAllSync()
                 val activeExisting = existing.filter {
@@ -1054,9 +1064,9 @@ class TorrentCloudService : Service() {
         synchronized(engineLock) {
             runCatching { mgr.applySettings(pack) }
             if (activeProfile == TorrentEngineProfile.TRADITIONAL && prefs.traditionalMaxPerTorrentConnections > 0) {
-                mgr.swig()?.torrents()?.let { vec ->
+                mgr.swig()?.get_torrents()?.let { vec ->
                     for (i in 0 until vec.size) {
-                        val h = TorrentHandle(vec[i])
+                        val h = TorrentHandle(vec.get(i))
                         if (h.isValid) runCatching { h.swig().set_max_connections(prefs.traditionalMaxPerTorrentConnections) }
                     }
                 }
@@ -2290,6 +2300,20 @@ class TorrentCloudService : Service() {
             val allActive = app.database.torrentFileDao().getForTorrentSync(t.id)
                 .filter { !it.isEffectivePadding && it.priorityEnum != TorrentFilePriority.SKIP }
             if (allActive.isNotEmpty() && allActive.all { it.isDownloadDoneOrLater }) {
+                val prefs = app.preferencesRepository.preferences.first()
+                val snap = snapshotStatus(hash)
+                val shareRatio = if (snap != null && snap.totalDone > 0L) {
+                    snap.totalPayloadUpload.toFloat() / snap.totalDone.toFloat()
+                } else 0f
+                val shouldStop = _activeEngineProfile.value != TorrentEngineProfile.TRADITIONAL ||
+                    TraditionalScheduler.shouldStopSeedingAfterComplete(
+                        behavior = prefs.traditionalSeedingBehaviorEnum,
+                        shareRatio = shareRatio,
+                        ratioLimit = prefs.traditionalSeedRatioLimit
+                    )
+                if (shouldStop) {
+                    pauseSeedingForCloudTorrent(t, hash)
+                }
                 app.database.torrentDao().updateState(t.id, TorrentState.COMPLETED.name)
                 DownloadSpeedLogger.recordEvent(
                     torrentName = t.name,
@@ -2314,38 +2338,53 @@ class TorrentCloudService : Service() {
         if (!drive.isMounted || drive.readOnly) return
         if (dbFile.cloudUploaded || dbFile.quarantined || dbFile.remoteConflict || dbFile.priorityEnum == TorrentFilePriority.SKIP) return
 
-        // IMMEDIATELY advance Priority.DEFAULT to the next eligible DISCOVERED file in strict
-        // sequential fileIndex order so torrent downloading NEVER pauses while files upload.
-        val allAfterDone = app.database.torrentFileDao().getForTorrentSync(t.id)
-            .sortedBy { it.fileIndex }
-        val nextSequentialFile = allAfterDone.firstOrNull { f ->
-            f.fileIndex != fileIndex &&
-                !f.isEffectivePadding &&
-                !f.isDownloadDoneOrLater &&
-                !f.isUploadVerifiedOrLater &&
-                !f.quarantined &&
-                !f.remoteConflict &&
-                f.priorityEnum != TorrentFilePriority.SKIP &&
-                (!t.downloadToCloud || f.sizeBytes <= TeraBoxCloudProvider.MAX_SINGLE_FILE_BYTES)
-        }
-        if (nextSequentialFile != null) {
-            app.database.torrentFileDao().updateStage(nextSequentialFile.id, FileLifecycleStage.DOWNLOADING.name)
-            synchronized(engineLock) {
-                findHandleUnsafe(hash)?.let { h ->
-                    runCatching {
-                        h.filePriority(nextSequentialFile.fileIndex, Priority.DEFAULT)
-                        h.resume()
-                    }
+        val prefs = app.preferencesRepository.preferences.first()
+        profileHandoverMutex.withLock {
+            if (_activeEngineProfile.value == TorrentEngineProfile.TRADITIONAL) {
+                // Traditional mode: let TraditionalScheduler own priorities; all eligible unfinished files keep downloading concurrently.
+                applyTraditionalPrioritiesForTorrent(t = t, prefs = prefs)
+                AppEventLogger.info(
+                    EventCategory.FILE_COMPLETION,
+                    "Traditional completed #${fileIndex} (${dbFile.fileName}); queuing immediate upload while remaining files download"
+                )
+            } else {
+                // IMMEDIATELY advance Priority.DEFAULT to the next eligible DISCOVERED file in strict
+                // sequential fileIndex order so torrent downloading NEVER pauses while files upload.
+                val allAfterDone = app.database.torrentFileDao().getForTorrentSync(t.id)
+                    .sortedBy { it.fileIndex }
+                val nextSequentialFile = allAfterDone.firstOrNull { f ->
+                    f.fileIndex != fileIndex &&
+                        !f.isEffectivePadding &&
+                        !f.isDownloadDoneOrLater &&
+                        !f.isUploadVerifiedOrLater &&
+                        !f.quarantined &&
+                        !f.remoteConflict &&
+                        f.priorityEnum != TorrentFilePriority.SKIP &&
+                        (!t.downloadToCloud || f.sizeBytes <= TeraBoxCloudProvider.MAX_SINGLE_FILE_BYTES)
                 }
+                if (nextSequentialFile != null) {
+                    app.database.torrentFileDao().updateStage(nextSequentialFile.id, FileLifecycleStage.DOWNLOADING.name)
+                    synchronized(engineLock) {
+                        findHandleUnsafe(hash)?.let { h ->
+                            runCatching {
+                                h.filePriority(nextSequentialFile.fileIndex, Priority.DEFAULT)
+                                h.resume()
+                            }
+                        }
+                    }
+                    BlackBoxLogger.logFileOp("ADVANCE_SEQ_DL", nextSequentialFile.fileName, "index=${nextSequentialFile.fileIndex} decoupled from upload of #$fileIndex")
+                }
+                AppEventLogger.info(
+                    EventCategory.FILE_COMPLETION,
+                    "Sequential completed #${fileIndex} (${dbFile.fileName}); queuing upload and advancing active window"
+                )
             }
-            BlackBoxLogger.logFileOp("ADVANCE_SEQ_DL", nextSequentialFile.fileName, "index=${nextSequentialFile.fileIndex} decoupled from upload of #$fileIndex")
         }
 
         // Transition DOWNLOAD_COMPLETE -> UPLOAD_QUEUED and immediately notify UploadScheduler
         // (unique WorkManager work upload_${infoHash}_${fileIndex}, ExistingWorkPolicy.KEEP).
         val queuedTransferId = ensureTransferQueued(t, dbFile, localFile) ?: return
         val remotePath = resolveTorrentRemotePath(t, dbFile)
-        val prefs = app.preferencesRepository.preferences.first()
         app.database.torrentFileDao().updateStage(fileRowId, FileLifecycleStage.UPLOAD_QUEUED.name)
         app.database.torrentDao().updateState(t.id, TorrentState.UPLOADING.name, "")
         UploadScheduler.onFileReadyForUpload(
@@ -2358,6 +2397,10 @@ class TorrentCloudService : Service() {
             remotePath = remotePath,
             localPath = localFile.absolutePath,
             requiresWifi = prefs.wifiOnlyRemote
+        )
+        AppEventLogger.info(
+            EventCategory.UPLOAD_SCHEDULER,
+            "Enqueued ${dbFile.fileName} -> $remotePath"
         )
         BlackBoxLogger.logFileOp("ENQUEUE_UNIQUE_UPLOAD", remotePath, "work=${TorrentFileUploadWorker.uniqueWorkName(hash, fileIndex)}")
     }
@@ -2710,21 +2753,23 @@ class TorrentCloudService : Service() {
                 UploadScheduler.updateWaitingCount(waitingForUpload)
             }
 
-            // Profile-aware priority scheduling tick
+            // Profile-aware priority scheduling tick serialized against live profile handover
             if (doHeavyWork && !lowRamNow && snap.hasMetadata && nextState !in listOf(TorrentState.PAUSED, TorrentState.PAUSED_CAP, TorrentState.COMPLETED, TorrentState.ERROR)) {
-                if (_activeEngineProfile.value == TorrentEngineProfile.TRADITIONAL) {
-                    applyTraditionalPrioritiesForTorrent(t = t, prefs = prefs)
-                } else {
-                    runSrtfTickForTorrent(
-                        t = t,
-                        dlSpeedBps = dl,
-                        seeds = snap.numSeeds,
-                        peers = snap.numPeers,
-                        windowSize = prefs.srtfWindowSize,
-                        sandboxFillRatio = fillRatio,
-                        skipSidecarMetadata = prefs.skipSidecarMetadata,
-                        downloadSubtitlesLast = prefs.downloadSubtitlesLast
-                    )
+                profileHandoverMutex.withLock {
+                    if (_activeEngineProfile.value == TorrentEngineProfile.TRADITIONAL) {
+                        applyTraditionalPrioritiesForTorrent(t = t, prefs = prefs)
+                    } else {
+                        runSrtfTickForTorrent(
+                            t = t,
+                            dlSpeedBps = dl,
+                            seeds = snap.numSeeds,
+                            peers = snap.numPeers,
+                            windowSize = prefs.srtfWindowSize,
+                            sandboxFillRatio = fillRatio,
+                            skipSidecarMetadata = prefs.skipSidecarMetadata,
+                            downloadSubtitlesLast = prefs.downloadSubtitlesLast
+                        )
+                    }
                 }
             } else if (nextState == TorrentState.COMPLETED) {
                 srtfScheduler.clearTorrent(t.id)

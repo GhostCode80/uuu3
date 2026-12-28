@@ -810,6 +810,19 @@ fun SettingsScreen(
                             onSave = onSaveTraditionalSettings
                         )
                         HorizontalDivider()
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Sequential Settings",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = com.example.ui.theme.GlassCyan
+                            )
+                            Text(
+                                text = "SRTF & strict file order • applies only when Sequential is active",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         SettingSwitchRow(
                             title = "Download subtitles (.ass / .srt) last",
                             subtitle = "Never skipped — queued after main videos finish",

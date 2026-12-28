@@ -252,9 +252,9 @@ fun TorrentDetailsScreen(
                 )
                 Text(
                     text = if (torrent.downloadToCloud) {
-                        "Torrent File Checklist • Cloud Sync"
+                        "${torrent.engineProfileEnum.label} • Cloud Sync Checklist"
                     } else {
-                        "Torrent File Checklist • Local"
+                        "${torrent.engineProfileEnum.label} • Local Checklist"
                     },
                     color = GlassTextSecondary,
                     fontSize = 11.sp,

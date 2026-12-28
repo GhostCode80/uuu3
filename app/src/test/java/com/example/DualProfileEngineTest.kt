@@ -167,7 +167,7 @@ class DualProfileEngineTest {
         assertFalse(plan.useSequentialFlag)
         assertEquals(setOf(0, 1), plan.activeFileIndices)
         assertEquals(Priority.DEFAULT, plan.priorities[0])
-        assertEquals(Priority.SEVEN, plan.priorities[1])
+        assertEquals(Priority.SIX, plan.priorities[1])
         for (ignoredIdx in 2..10) {
             assertEquals("Expected file $ignoredIdx to be IGNORE", Priority.IGNORE, plan.priorities[ignoredIdx])
             assertTrue("Expected file $ignoredIdx in ignored set", ignoredIdx in plan.ignoredFileIndices)
@@ -228,7 +228,7 @@ class DualProfileEngineTest {
         assertFalse(TraditionalScheduler.isFileEligibleForCloudUpload(sampleFile(0, cloudUploaded = true), downloadToCloud = true, targetIsTeraBox = true))
         assertFalse(TraditionalScheduler.isFileEligibleForCloudUpload(sampleFile(0, quarantined = true), downloadToCloud = true, targetIsTeraBox = true))
         assertFalse(TraditionalScheduler.isFileEligibleForCloudUpload(sampleFile(0, remoteConflict = true), downloadToCloud = true, targetIsTeraBox = true))
-        assertFalse(TraditionalScheduler.isFileEligibleForCloudUpload(sampleFile(0, stage = FileLifecycleStage.UPLOAD_VERIFIED), downloadToCloud = true, targetIsTeraBox = true))
+        assertFalse(TraditionalScheduler.isFileEligibleForCloudUpload(sampleFile(0, stage = FileLifecycleStage.REMOTE_VERIFIED), downloadToCloud = true, targetIsTeraBox = true))
         assertFalse(
             TraditionalScheduler.isFileEligibleForCloudUpload(
                 sampleFile(0, sizeBytes = TeraBoxCloudProvider.MAX_SINGLE_FILE_BYTES + 1L),

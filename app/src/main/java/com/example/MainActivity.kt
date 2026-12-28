@@ -334,6 +334,9 @@ private fun AirMountRoot(viewModel: AirMountViewModel, incomingMagnet: String? =
                         progressByTorrentId = progressByTorrentId,
                         freeInternalBytes = freeInternalBytes,
                         uploadSchedulerState = uploadSchedulerState,
+                        activeEngineProfile = activeEngineProfile,
+                        profileSwitchState = profileSwitchState,
+                        onSwitchEngineProfile = { viewModel.switchTorrentEngineProfile(it) },
                         modifier = mod
                     )
                     AppTab.DRIVES -> DrivesScreen(
