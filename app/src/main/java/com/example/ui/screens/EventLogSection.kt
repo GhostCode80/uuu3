@@ -239,9 +239,9 @@ fun DeviceHealthCard(modifier: Modifier = Modifier) {
                         )
                         Text(
                             text = if (profile.isTecnoFamily) {
-                                "TECNO HiOS tip: Open Phone Master & Android Battery settings, allow AirDrive Lite to run Unrestricted, and turn off App Freeze / Power Marathon for it so background downloads stay alive."
+                                "TECNO HiOS tip: Open Phone Master & Android Battery settings, allow Galii Air Driw to run Unrestricted, and turn off App Freeze / Power Marathon for it so background downloads stay alive."
                             } else {
-                                "Background tip: Set AirDrive Lite battery usage to Unrestricted / Don't optimize so Android does not close active downloads."
+                                "Background tip: Set Galii Air Driw battery usage to Unrestricted / Don't optimize so Android does not close active downloads."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurface
@@ -460,6 +460,6 @@ fun copyEventLogToClipboard(context: Context) {
     val profile = (context.applicationContext as? AirMountApp)?.deviceProfile ?: DeviceProfile.detect(context)
     val text = AppEventLogger.formatAllForExport(profile.summaryLine())
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    cm.setPrimaryClip(ClipData.newPlainText("AirDrive Lite Event Log", text))
+    cm.setPrimaryClip(ClipData.newPlainText("Galii Air Driw Event Log", text))
     Toast.makeText(context, "Event log copied", Toast.LENGTH_SHORT).show()
 }

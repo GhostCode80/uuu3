@@ -17,9 +17,9 @@ import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
 /**
- * Periodic 15-minute watchdog that detects if Android killed TorrentCloudService
- * (e.g. SIGNALED 9 on low-RAM Tecno/HiOS devices) and restarts it to resume active
- * downloads, pending cloud uploads, and the PC Remote Control server.
+ * Periodic 15-minute watchdog that detects if Android killed TorrentCloudService while
+ * eligible work remains and delegates compliant recovery to [BootRecoveryWorker] instead of
+ * forcing prohibited background `startForegroundService()` calls on Android 12–16+.
  */
 class ServiceWatchdogWorker(
     appContext: Context,
@@ -31,25 +31,34 @@ class ServiceWatchdogWorker(
         val prefs = runCatching { app.preferencesRepository.preferences.first() }.getOrNull()
             ?: return Result.success()
 
+        if (!prefs.keepTransfersActive && !prefs.autoResumeAfterReboot && !prefs.remoteServerEnabled) {
+            return Result.success()
+        }
+
         val hasIncompleteWork = runCatching {
             app.database.torrentDao().getAllSync().any {
                 it.stateEnum !in listOf(TorrentState.COMPLETED, TorrentState.PAUSED)
             }
         }.getOrDefault(false)
 
-        val shouldRun = prefs.alwaysAwakeMode || hasIncompleteWork || prefs.remoteServerEnabled
-        if (shouldRun && !TorrentCloudService.isServiceRunning) {
-            AppEventLogger.warn(
+        val shouldRecover = (hasIncompleteWork && (prefs.keepTransfersActive || prefs.autoResumeAfterReboot)) ||
+            prefs.remoteServerEnabled
+        if (shouldRecover && !TorrentCloudService.isServiceRunning) {
+            AppEventLogger.info(
                 EventCategory.TORRENT,
-                "Watchdog detected engine service was stopped — restarting automatically"
+                "Watchdog detected engine stopped with active work — scheduling compliant recovery"
             )
-            TorrentCloudService.sendAction(applicationContext, TorrentCloudService.ACTION_BOOT_RESUME)
+            BootRecoveryWorker.enqueue(
+                context = applicationContext,
+                reason = "periodic_watchdog",
+                triggeredByBoot = false
+            )
         }
         return Result.success()
     }
 
     companion object {
-        private const val WORK_NAME = "uk_uploader_service_watchdog"
+        private const val WORK_NAME = "galii_service_watchdog"
 
         fun schedule(context: Context) {
             val request = PeriodicWorkRequestBuilder<ServiceWatchdogWorker>(15, TimeUnit.MINUTES)

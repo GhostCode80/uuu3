@@ -205,7 +205,7 @@ object AppEventLogger {
     }
 
     fun formatAllForExport(deviceSummary: String): String = buildString {
-        appendLine("AirDrive Lite Event Log")
+        appendLine("Galii Air Driw Event Log")
         appendLine(deviceSummary)
         appendLine("----------------------------------------")
         val list = _events.value

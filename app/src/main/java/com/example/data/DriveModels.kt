@@ -546,9 +546,10 @@ data class AppPreferences(
     val defaultReadOnly: Boolean = false,
     val autoMountOnStartup: Boolean = true,
     val globalCacheLimitMb: Int = 512,
-    val sandboxLimitMode: String = "AUTOMATIC", // AUTOMATIC or MANUAL
+    val sandboxLimitMode: String = "MANUAL", // MANUAL (fixed allocation) or AUTOMATIC
     val torrentSandboxCapGb: Int = 6,
-    val torrentSandboxCapMb: Int = 6656, // 6.5 GB default for ~10 GB free storage
+    val torrentSandboxCapMb: Int = 6656, // 6.5 GB default fixed working-storage allocation
+    val safeHeadroomMb: Int = 0, // 0 = use existing device-profile default (minFreeReserveBytes)
     val srtfWindowSize: Int = 4, // 4-episode parallel window for <1 GB files when <55% full
     val skipSidecarMetadata: Boolean = true, // Built-in engine: skip .nfo / .txt clutter
     val downloadSubtitlesLast: Boolean = true, // Built-in engine: download .ass / .srt LAST
@@ -576,6 +577,11 @@ data class AppPreferences(
     val traditionalSeedRatioLimit: Float = 1.0f,
     val wakeLockEnabled: Boolean = false,
     val alwaysAwakeMode: Boolean = true,
+    val keepTransfersActive: Boolean = true,
+    val autoResumeAfterReboot: Boolean = true,
+    val bootRecoveryStatus: String = "",
+    val bootRecoveryNeedsUserTap: Boolean = false,
+    val bootRecoveryTimestampMs: Long = 0L,
     val autoRestartStalled: Boolean = true,
     val stallMinSpeedKbps: Int = 30,       // Adjustable threshold (10–500 KB/s, default 30)
     val stallCheckIntervalSec: Int = 20,   // Low-speed duration before restart (seconds)
@@ -590,7 +596,12 @@ data class AppPreferences(
     val maxConcurrentUploads: Int = 2, // 1..4 concurrent TeraBox file uploads (default 2)
     val uploadBandwidthLimitKbps: Int = 0, // 0 = Unlimited cloud upload rate limit (KB/s)
     val saveCredentialsSecurely: Boolean = true,
-    val themeMode: String = "DARK", // Default Dark Mode
+    val themeMode: String = "DARK", // DARK, LIGHT, or SYSTEM
+    val animationsEnabled: Boolean = true,
+    val notifDownloadsEnabled: Boolean = true,
+    val notifUploadsEnabled: Boolean = true,
+    val notifStorageWarningsEnabled: Boolean = true,
+    val notifRecoveryEnabled: Boolean = true,
     val remoteServerEnabled: Boolean = false,
     val remoteServerPort: Int = 8080,
     val remoteServerPinHash: String = "",

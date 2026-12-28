@@ -118,7 +118,7 @@ class ReconcileWorker(
                         File(torrent.saveDir, PathUtils.sanitizeRelativePath(f.relativePath.ifBlank { f.fileName }))
                     } else null
                     val localExists = localFile != null && localFile.exists() && localFile.isFile
-                    val localSizeMatch = localExists && localFile!!.length() == f.sizeBytes && (f.sizeBytes > 0L || localFile.length() == 0L)
+                    val localSizeMatch = localFile != null && localExists && localFile.length() == f.sizeBytes
 
                     // (c) Remote exact relative path + exact size match -> REMOTE_VERIFIED / COMPLETED + Priority.IGNORE
                     if (torrent.downloadToCloud && remoteMatch != null && !remoteMatch.isDirectory && remoteMatch.sizeBytes == f.sizeBytes) {
@@ -165,7 +165,7 @@ class ReconcileWorker(
                     }
 
                     // (b) Local disk file already complete -> promote DISCOVERED/DOWNLOADING to DOWNLOAD_COMPLETE & enqueue upload
-                    if (localSizeMatch && !f.isUploadVerifiedOrLater && !f.quarantined && !f.remoteConflict) {
+                    if (localSizeMatch && localFile != null && !f.isUploadVerifiedOrLater && !f.quarantined && !f.remoteConflict) {
                         val stage = f.stageEnum
                         if (stage == FileLifecycleStage.DISCOVERED || stage == FileLifecycleStage.DOWNLOADING) {
                             db.torrentFileDao().updateProgress(f.id, f.sizeBytes)
@@ -174,9 +174,9 @@ class ReconcileWorker(
                                 TorrentCloudService.setFilePriorityIgnore(hash, f.fileIndex)
                             }
                             promotedLocal++
-                            BlackBoxLogger.logFileOp("RECONCILE_LOCAL_PROMOTE", localFile!!.absolutePath, "size=${f.sizeBytes}B")
+                            BlackBoxLogger.logFileOp("RECONCILE_LOCAL_PROMOTE", localFile.absolutePath, "size=${f.sizeBytes}B")
                         }
-                        if (torrent.downloadToCloud && drive != null && drive.isMounted && !drive.readOnly && hash.length == 40 && localFile != null) {
+                        if (torrent.downloadToCloud && drive != null && drive.isMounted && !drive.readOnly && hash.length == 40) {
                             val remotePath = PathUtils.join(torrentRootRemote, normalizeRelativeForTorrent(torrent, f))
                             val transferId = ensureQueuedTransfer(db, torrent, drive.id, drive.name, f, localFile, remotePath)
                             db.torrentFileDao().updateStage(f.id, FileLifecycleStage.UPLOAD_QUEUED.name)
@@ -320,11 +320,15 @@ class ReconcileWorker(
                 .setInputData(workDataOf(KEY_TORRENT_ID to torrentId.orEmpty()))
                 .addTag(WORK_NAME_PREFIX)
                 .build()
-            WorkManager.getInstance(context).beginUniqueWork(
-                uniqueName,
-                ExistingWorkPolicy.REPLACE,
-                req
-            ).enqueue()
+            runCatching {
+                WorkManager.getInstance(context).beginUniqueWork(
+                    uniqueName,
+                    ExistingWorkPolicy.REPLACE,
+                    req
+                ).enqueue()
+            }.onFailure { err ->
+                AppEventLogger.warn(EventCategory.CLOUD, "Reconcile enqueue skipped safely: ${err.message}")
+            }
         }
     }
 }

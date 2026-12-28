@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "AirDrive Lite"
+rootProject.name = "Galii Air Driw"
 
 include(":app")

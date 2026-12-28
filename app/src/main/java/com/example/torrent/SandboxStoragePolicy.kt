@@ -21,12 +21,20 @@ enum class SandboxPressureLevel(val label: String) {
     CRITICAL("Critical")
 }
 
+data class SafeHeadroomValidation(
+    val effectiveReserveBytes: Long,
+    val isClampedToFloor: Boolean,
+    val exceedsAvailablePhysicalStorage: Boolean,
+    val exceedsTotalStorage: Boolean,
+    val warningMessage: String? = null
+)
+
 /**
  * Real-time, unified view of sandbox storage consumption, physical device capacity,
  * user configuration, safety reserves, and effective scheduler budget.
  */
 data class SandboxStorageSnapshot(
-    val mode: SandboxLimitMode = SandboxLimitMode.AUTOMATIC,
+    val mode: SandboxLimitMode = SandboxLimitMode.MANUAL,
     val totalPhoneStorageBytes: Long = 0L,
     val availablePhysicalStorageBytes: Long = 0L,
     val currentSandboxUsageBytes: Long = 0L,
@@ -35,6 +43,7 @@ data class SandboxStorageSnapshot(
     val physicalStorageSafeLimitBytes: Long = 0L,
     val effectiveLimitBytes: Long = SandboxStoragePolicy.DEFAULT_MANUAL_LIMIT_BYTES,
     val protectedReserveBytes: Long = SandboxStoragePolicy.MIN_FLOOR_BYTES,
+    val mandatorySafetyFloorBytes: Long = SandboxStoragePolicy.MIN_FLOOR_BYTES,
     val pendingPieceWriteBytes: Long = 0L,
     val selectedRemainingBytes: Long = 0L,
     val remainingSandboxCapacityBytes: Long = 0L,
@@ -43,6 +52,7 @@ data class SandboxStorageSnapshot(
     val isLargeTorrentCapActive: Boolean = false,
     val cappedBySafetyLimit: Boolean = false,
     val cappedByPhysicalStorage: Boolean = false,
+    val isConfiguredLimitPhysicallySafe: Boolean = true,
     val isBelowCurrentUsage: Boolean = false,
     val pressureLevel: SandboxPressureLevel = SandboxPressureLevel.HEALTHY,
     val explanation: String = ""
@@ -62,6 +72,8 @@ object SandboxStoragePolicy {
     const val MIB = 1024L * 1024L
 
     const val MIN_FLOOR_BYTES = 1L * GIB
+    const val MIN_SAFE_HEADROOM_MB = 768
+    const val MAX_SAFE_HEADROOM_MB = 20480
     const val MIN_MANUAL_LIMIT_MB = 1024
     const val MAX_MANUAL_LIMIT_MB = 20480
     const val DEFAULT_MANUAL_LIMIT_BYTES = 6656L * MIB // 6.5 GB general default
@@ -108,10 +120,65 @@ object SandboxStoragePolicy {
     }
 
     /**
+     * Resolves the active Safe Headroom (protected reserve) in bytes.
+     * - When [configuredSafeHeadroomMb] <= 0 (unset/default), returns the existing
+     *   mandatory device-profile reserve untouched.
+     * - When set by the user, enforces [mandatoryFloorBytes] as an unbreakable floor so
+     *   the user setting can never disable physical storage protection.
+     */
+    fun resolveProtectedReserveBytes(
+        configuredSafeHeadroomMb: Int,
+        mandatoryFloorBytes: Long = MIN_FLOOR_BYTES
+    ): Long {
+        val safeFloor = mandatoryFloorBytes.coerceAtLeast(0L)
+        if (configuredSafeHeadroomMb <= 0) return safeFloor
+        val requestedBytes = configuredSafeHeadroomMb.toLong()
+            .coerceAtMost(MAX_SAFE_HEADROOM_MB.toLong()) * MIB
+        return maxOf(requestedBytes, safeFloor)
+    }
+
+    /**
+     * Validates a requested Safe Headroom value (MB) against the mandatory physical
+     * safety floor and current phone storage capacity.
+     */
+    fun validateSafeHeadroom(
+        configuredSafeHeadroomMb: Int,
+        mandatoryFloorBytes: Long,
+        availablePhysicalStorageBytes: Long,
+        totalPhoneStorageBytes: Long = 0L
+    ): SafeHeadroomValidation {
+        val safeFloor = mandatoryFloorBytes.coerceAtLeast(0L)
+        val isDefault = configuredSafeHeadroomMb <= 0
+        val requestedBytes = if (isDefault) safeFloor else configuredSafeHeadroomMb.toLong().coerceAtMost(MAX_SAFE_HEADROOM_MB.toLong()) * MIB
+        val isClampedToFloor = !isDefault && requestedBytes < safeFloor
+        val effectiveReserve = maxOf(requestedBytes, safeFloor)
+        val exceedsTotal = totalPhoneStorageBytes > 0L && effectiveReserve >= totalPhoneStorageBytes
+        val exceedsFree = availablePhysicalStorageBytes != Long.MAX_VALUE &&
+            availablePhysicalStorageBytes > 0L &&
+            effectiveReserve > availablePhysicalStorageBytes
+        val warning = when {
+            isClampedToFloor ->
+                "Minimum mandatory safety floor enforced (${formatGbTrim(safeFloor)})."
+            exceedsTotal ->
+                "Safe Headroom exceeds total phone storage (${formatGb(totalPhoneStorageBytes)})."
+            exceedsFree ->
+                "Exceeds current free phone storage (${formatGb(availablePhysicalStorageBytes)}). Downloads will pause safely until space is freed."
+            else -> null
+        }
+        return SafeHeadroomValidation(
+            effectiveReserveBytes = effectiveReserve,
+            isClampedToFloor = isClampedToFloor,
+            exceedsAvailablePhysicalStorage = exceedsFree,
+            exceedsTotalStorage = exceedsTotal,
+            warningMessage = warning
+        )
+    }
+
+    /**
      * Computes the authoritative [SandboxStorageSnapshot] enforcing:
      * `effectiveLimit = min(userLimit, existingSafetyLimit, physicalStorageSafeLimit)`
      * while preserving existing 2 GB large-torrent defaults in Automatic mode and allowing
-     * explicit Manual user configuration to raise the soft cap when physical storage & reserves permit.
+     * explicit Manual user configuration to remain strictly fixed regardless of phone free space.
      */
     fun computeSnapshot(
         mode: SandboxLimitMode,
@@ -122,10 +189,12 @@ object SandboxStoragePolicy {
         protectedReserveBytes: Long,
         pendingPieceWriteBytes: Long = 0L,
         selectedRemainingBytes: Long = 0L,
-        hasLargeCloudTorrent: Boolean = false
+        hasLargeCloudTorrent: Boolean = false,
+        mandatorySafetyFloorBytes: Long = MIN_FLOOR_BYTES
     ): SandboxStorageSnapshot {
         val safeSandbox = currentSandboxUsageBytes.coerceAtLeast(0L)
-        val safeReserve = protectedReserveBytes.coerceAtLeast(0L)
+        val safeFloor = mandatorySafetyFloorBytes.coerceAtLeast(0L)
+        val safeReserve = maxOf(protectedReserveBytes.coerceAtLeast(0L), 0L)
         val safePending = pendingPieceWriteBytes.coerceAtLeast(0L)
         val safeSelectedRemaining = selectedRemainingBytes.coerceAtLeast(0L)
         val safeTotal = totalPhoneStorageBytes.coerceAtLeast(0L)
@@ -151,7 +220,7 @@ object SandboxStoragePolicy {
         }
 
         // Preserve 2 GB large-torrent default in Automatic mode; allow explicit Manual configuration
-        // to adjust the soft cap upward when physical storage and reserves permit.
+        // to adjust the soft cap while remaining bounded by physical storage and reserves.
         val existingSafetyLimit = when {
             hasLargeCloudTorrent && mode == SandboxLimitMode.AUTOMATIC -> LARGE_TORRENT_DEFAULT_CAP_BYTES
             else -> maxAllowedSoftCap
@@ -186,6 +255,7 @@ object SandboxStoragePolicy {
         val ratio = if (effectiveLimit > 0L) (safeSandbox.toFloat() / effectiveLimit.toFloat()) else 1f
         val diskCriticallyLow = availablePhysicalStorageBytes != Long.MAX_VALUE &&
             availablePhysicalStorageBytes < safeReserve
+        val isConfiguredSafe = !cappedByPhysical && !diskCriticallyLow
         val pressure = when {
             diskCriticallyLow || remainingCapacity == 0L || (effectiveLimit > 0L && safeSandbox >= effectiveLimit) ->
                 SandboxPressureLevel.CRITICAL
@@ -198,9 +268,9 @@ object SandboxStoragePolicy {
         val belowCurrentUsage = effectiveLimit < safeSandbox
         val explanation = when {
             diskCriticallyLow ->
-                "Free phone storage is below the protected reserve (${formatGb(safeReserve)}). Downloads pause safely."
+                "Free phone storage is below Safe Headroom (${formatGb(safeReserve)}). Saved limit (${formatGb(userLimitBytes)}) is kept; downloads pause safely."
             cappedByPhysical ->
-                "Effective limit reduced to ${formatGb(effectiveLimit)} to protect ${formatGb(safeReserve)} of free phone storage."
+                "Saved limit (${formatGb(userLimitBytes)}) is kept, but effective limit is temporarily reduced to ${formatGb(effectiveLimit)} to protect ${formatGb(safeReserve)} Safe Headroom."
             cappedBySafety ->
                 "Automatic mode applies the 2.0 GB large-torrent streaming buffer to keep uploads moving."
             belowCurrentUsage ->
@@ -208,9 +278,9 @@ object SandboxStoragePolicy {
             mode == SandboxLimitMode.AUTOMATIC ->
                 "Automatically scaled from available phone storage while keeping ${formatGb(safeReserve)} reserved."
             hasLargeCloudTorrent && effectiveLimit > LARGE_TORRENT_DEFAULT_CAP_BYTES ->
-                "Manual large-torrent soft cap active (${formatGb(effectiveLimit)}), bounded by physical free storage."
+                "Fixed manual allocation (${formatGb(userLimitBytes)}) active with ${formatGb(safeReserve)} Safe Headroom."
             else ->
-                "Manual sandbox limit active with ${formatGb(safeReserve)} protected reserve."
+                "Fixed manual allocation (${formatGb(userLimitBytes)}) active with ${formatGb(safeReserve)} Safe Headroom."
         }
 
         return SandboxStorageSnapshot(
@@ -223,6 +293,7 @@ object SandboxStoragePolicy {
             physicalStorageSafeLimitBytes = physicalStorageSafeLimit,
             effectiveLimitBytes = effectiveLimit,
             protectedReserveBytes = safeReserve,
+            mandatorySafetyFloorBytes = safeFloor,
             pendingPieceWriteBytes = safePending,
             selectedRemainingBytes = safeSelectedRemaining,
             remainingSandboxCapacityBytes = remainingCapacity,
@@ -231,6 +302,7 @@ object SandboxStoragePolicy {
             isLargeTorrentCapActive = isLargeCapActive,
             cappedBySafetyLimit = cappedBySafety,
             cappedByPhysicalStorage = cappedByPhysical,
+            isConfiguredLimitPhysicallySafe = isConfiguredSafe,
             isBelowCurrentUsage = belowCurrentUsage,
             pressureLevel = pressure,
             explanation = explanation
@@ -259,5 +331,11 @@ object SandboxStoragePolicy {
     fun formatGb(bytes: Long): String {
         val gb = bytes.coerceAtLeast(0L).toDouble() / GIB.toDouble()
         return String.format(Locale.US, "%.2f GB", gb)
+    }
+
+    fun formatGbTrim(bytes: Long): String {
+        val gb = bytes.coerceAtLeast(0L).toDouble() / GIB.toDouble()
+        val formatted = String.format(Locale.US, "%.2f", gb).trimEnd('0').trimEnd('.')
+        return "$formatted GB"
     }
 }

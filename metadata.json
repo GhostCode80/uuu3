@@ -1,6 +1,6 @@
 {
-  "name": "AirDrive Lite",
-  "description": "Cloud drive manager and dual-profile BitTorrent engine (Sequential & Traditional) with live profile switching, TeraBox cloud sync, remote verification, and unified file explorer.",
+  "name": "Galii Air Driw",
+  "description": "Galii Air Driw cloud drive manager and crash-hardened dual-profile BitTorrent engine with Always Active & Auto-Resume, fixed manual storage allocation, configurable Safe Headroom, and TeraBox sync.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

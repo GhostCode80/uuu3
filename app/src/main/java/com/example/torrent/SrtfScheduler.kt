@@ -103,8 +103,8 @@ class SrtfScheduler {
         downloadSubtitlesLast: Boolean = true,
         nowMs: Long = System.currentTimeMillis()
     ): SrtfScheduleResult {
-        val maxFileIndex = files.maxOfOrNull { it.fileIndex } ?: -1
-        val prioritySize = (maxFileIndex + 1).coerceAtLeast(files.size)
+        val maxFileIndex = files.maxOfOrNull { it.fileIndex }?.coerceIn(0, MAX_SAFE_PRIORITY_INDEX) ?: -1
+        val prioritySize = (maxFileIndex + 1).coerceAtLeast(files.size).coerceAtMost(MAX_SAFE_PRIORITY_INDEX + 1)
         val priorityArray = Array(prioritySize) { Priority.IGNORE }
         val hasSwarm = seeds > 0 || peers > 0
 
@@ -383,7 +383,11 @@ class SrtfScheduler {
         val dtMs = (last.timestampMs - first.timestampMs).coerceAtLeast(1L)
         val deltaBytes = (last.bytes - first.bytes).coerceAtLeast(0L)
         if (deltaBytes == 0L) return 0L
-        return (deltaBytes * 1000L) / dtMs
+        return if (deltaBytes > Long.MAX_VALUE / 1000L) {
+            (deltaBytes / dtMs) * 1000L
+        } else {
+            (deltaBytes * 1000L) / dtMs
+        }
     }
 
     private fun userPriorityRank(priority: TorrentFilePriority): Int = when (priority) {
@@ -400,6 +404,7 @@ class SrtfScheduler {
         const val STALL_SCORE_MULTIPLIER = 1000.0
         const val MIN_BASELINE_BPS = 4 * 1024.0
         const val DEFAULT_WINDOW_SIZE = 4
+        const val MAX_SAFE_PRIORITY_INDEX = 100_000
         const val LARGE_MKV_THRESHOLD_BYTES = 1L * 1024L * 1024L * 1024L // 1.0 GB
         const val TERABOX_MAX_FILE_BYTES = 4_241_280_204L // 3.95 GB
 
@@ -425,12 +430,14 @@ class SrtfScheduler {
             topCandidateSizeBytes: Long,
             userWindow: Int
         ): SrtfWindowDecision {
+            // Treat NaN / non-finite ratios conservatively as full (1.0f) so downloads never fan out blindly.
+            val safeFill = if (sandboxFillRatio.isFinite()) sandboxFillRatio.coerceIn(0f, 1f) else 1f
             val isLargeFile = topCandidateSizeBytes >= LARGE_MKV_THRESHOLD_BYTES
             val capped = userWindow.coerceIn(1, 4)
             return when {
-                sandboxFillRatio >= 0.92f -> SrtfWindowDecision(1, "DRAINING")
-                sandboxFillRatio >= 0.80f -> SrtfWindowDecision(1, "1× CONVEYOR")
-                sandboxFillRatio >= 0.55f -> SrtfWindowDecision(minOf(2, capped), "${minOf(2, capped)}× TIGHTEN")
+                safeFill >= 0.92f -> SrtfWindowDecision(1, "DRAINING")
+                safeFill >= 0.80f -> SrtfWindowDecision(1, "1× CONVEYOR")
+                safeFill >= 0.55f -> SrtfWindowDecision(minOf(2, capped), "${minOf(2, capped)}× TIGHTEN")
                 isLargeFile -> SrtfWindowDecision(minOf(2, capped), "${minOf(2, capped)}× MKV PARALLEL")
                 else -> SrtfWindowDecision(capped, "${capped}× PARALLEL")
             }

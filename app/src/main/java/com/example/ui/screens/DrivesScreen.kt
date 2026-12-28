@@ -400,7 +400,7 @@ private fun DrivesHeroCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "AirDrive Lite",
+                        text = "Galii Air Driw",
                         style = MaterialTheme.typography.headlineSmall,
                         color = Color.White
                     )

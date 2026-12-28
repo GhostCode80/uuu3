@@ -22,7 +22,7 @@ object RemoteControlWebUi {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AirDrive Lite — Liquid Glass Torrent Manager</title>
+<title>Galii Air Driw — Cloud &amp; Torrent Console</title>
 <style>
 :root{
   --bg:#090D1E;
@@ -506,7 +506,7 @@ textarea{min-height:76px;resize:vertical}
     <div class="modal-head">
       <h3>Unlock Remote Control</h3>
     </div>
-    <p style="margin:0;color:var(--muted);font-size:13px">Enter the PIN or password configured in AirDrive Lite Settings.</p>
+    <p style="margin:0;color:var(--muted);font-size:13px">Enter the PIN or password configured in Galii Air Driw Settings.</p>
     <div class="field">
       <label for="pinInput">PIN / Password</label>
       <input type="password" id="pinInput" autocomplete="current-password" placeholder="Enter PIN or password" required>
@@ -573,7 +573,7 @@ textarea{min-height:76px;resize:vertical}
         </svg>
       </div>
       <div class="brand-text">
-        <span class="brand-title">AirDrive Lite</span>
+        <span class="brand-title">Galii Air Driw</span>
         <span class="brand-sub" id="connSub">Liquid Glass Torrent Manager</span>
       </div>
     </div>

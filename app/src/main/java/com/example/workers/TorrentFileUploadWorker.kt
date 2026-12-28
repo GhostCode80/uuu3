@@ -262,8 +262,10 @@ class TorrentFileUploadWorker(
                         runCatching { FileLifecycleStage.valueOf(nextStage) }.getOrNull()?.let {
                             UploadScheduler.updateSlotStage(fileRowId, it)
                         }
-                        kotlinx.coroutines.runBlocking {
-                            db.torrentFileDao().updateStage(fileRowId, nextStage)
+                        runCatching {
+                            kotlinx.coroutines.runBlocking {
+                                db.torrentFileDao().updateStage(fileRowId, nextStage)
+                            }
                         }
                     },
                     beforeChunk = {
@@ -487,11 +489,18 @@ class TorrentFileUploadWorker(
                 .addTag("torrent_upload")
                 .addTag("torrent_$torrentId")
                 .build()
-            WorkManager.getInstance(context).beginUniqueWork(
-                uniqueWorkName(infoHash, fileIndex),
-                ExistingWorkPolicy.KEEP,
-                req
-            ).enqueue()
+            runCatching {
+                WorkManager.getInstance(context).beginUniqueWork(
+                    uniqueWorkName(infoHash, fileIndex),
+                    ExistingWorkPolicy.KEEP,
+                    req
+                ).enqueue()
+            }.onFailure { err ->
+                com.example.diagnostics.AppEventLogger.warn(
+                    com.example.diagnostics.EventCategory.CLOUD,
+                    "Upload enqueue skipped safely for ${infoHash.take(8)}#$fileIndex: ${err.message}"
+                )
+            }
         }
 
         fun cancelForTorrent(context: Context, torrentId: String) {

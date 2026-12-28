@@ -136,7 +136,8 @@ object TraditionalScheduler {
         policy: AdaptivePolicy
     ): EffectiveLimitResolution {
         val cleanConfigured = configuredMaxFiles.coerceAtLeast(0)
-        val clampedFill = sandboxFillRatio.coerceIn(0f, 1f)
+        // Treat non-finite fill ratios conservatively as full (1.0f) to prevent runaway concurrency
+        val clampedFill = if (sandboxFillRatio.isFinite()) sandboxFillRatio.coerceIn(0f, 1f) else 1f
         if (!policy.enabled || !downloadToCloud || !isLargeCapActive) {
             val reason = when {
                 !policy.enabled -> "adaptive disabled"
@@ -236,7 +237,7 @@ object TraditionalScheduler {
         config: Config,
         previousActiveIndices: Set<Int> = emptySet()
     ): Plan {
-        val clampedFill = config.sandboxFillRatio.coerceIn(0f, 1f)
+        val clampedFill = if (config.sandboxFillRatio.isFinite()) config.sandboxFillRatio.coerceIn(0f, 1f) else 1f
         val resolution = resolveEffectiveMaxFiles(
             configuredMaxFiles = config.maxSimultaneousFiles,
             downloadToCloud = config.downloadToCloud,
@@ -263,7 +264,7 @@ object TraditionalScheduler {
             )
         }
 
-        val maxIndex = files.maxOf { it.fileIndex }.coerceAtLeast(files.size - 1)
+        val maxIndex = files.maxOf { it.fileIndex }.coerceIn(0, 100_000).coerceAtLeast((files.size - 1).coerceIn(0, 100_000))
         val priorities = Array(maxIndex + 1) { Priority.IGNORE }
         val eligible = ArrayList<TorrentFileEntity>(files.size)
         val ignored = LinkedHashSet<Int>()

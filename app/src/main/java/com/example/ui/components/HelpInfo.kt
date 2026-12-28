@@ -48,7 +48,7 @@ enum class HelpTopic(
     ),
     MOUNT_DRIVE(
         title = "Mount / Unmount Drive",
-        whatItDoes = "Connects or disconnects this drive letter from AirDrive Lite and Android's system Files picker without deleting any remote files.",
+        whatItDoes = "Connects or disconnects this drive letter from Galii Air Driw and Android's system Files picker without deleting any remote files.",
         whyItMatters = "Only mounted drives appear inside Files and can receive automatic torrent uploads.",
         recommended = "Mounted for T:"
     ),
@@ -230,7 +230,7 @@ enum class HelpTopic(
     ),
     AUTO_MOUNT(
         title = "Auto-Mount on Startup",
-        whatItDoes = "Automatically reconnects saved drives (like T: TeraBox) when AirDrive Lite opens.",
+        whatItDoes = "Automatically reconnects saved drives (like T: TeraBox) when Galii Air Driw opens.",
         whyItMatters = "Ensures T: stays ready in Files and for automatic torrent uploads immediately.",
         recommended = "ON"
     ),

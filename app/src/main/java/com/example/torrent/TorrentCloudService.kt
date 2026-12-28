@@ -309,7 +309,7 @@ class TorrentCloudService : Service() {
         // Android 11+ requires startForeground() immediately (<5s) after startForegroundService()
         // before any slow disk, logger, or database initialization.
         createNotificationChannel()
-        startForegroundCompat("AirDrive Lite Engine", "${profile.tier.label} • Ready")
+        startForegroundCompat("Galii Air Driw Engine", "${profile.tier.label} • Ready")
         AppEventLogger.init(this)
         BlackBoxLogger.init(this)
         DownloadSpeedLogger.init(this)
@@ -479,10 +479,24 @@ class TorrentCloudService : Service() {
                         }
                     }
                 }
-                val keepAwake = prefs.alwaysAwakeMode || prefs.wakeLockEnabled || activeTorrents.isNotEmpty() || remoteServer.isRunning.value
+                val keepAwake = BootRecoveryPolicy.shouldAcquireTransferLocks(
+                    keepTransfersActive = prefs.keepTransfersActive,
+                    legacyWakeLockEnabled = prefs.wakeLockEnabled,
+                    hasActiveWork = activeTorrents.isNotEmpty(),
+                    remoteServerRunning = remoteServer.isRunning.value
+                )
                 updatePowerAndWifiLocks(enableWakeLock = keepAwake, enableWifiLock = keepAwake)
+                BootRecoveryPolicy.clearTapToResumeNotification(applicationContext)
+                app.preferencesRepository.setBootRecoveryState(
+                    status = if (activeTorrents.isNotEmpty()) {
+                        "Active — resumed ${activeTorrents.size} torrent(s)"
+                    } else {
+                        "Ready — no pending downloads"
+                    },
+                    needsUserTap = false
+                )
                 refreshIdleNotification()
-                AppEventLogger.info(EventCategory.TORRENT, "Boot/watchdog resume complete (${activeTorrents.size} active torrent(s))")
+                AppEventLogger.info(EventCategory.TORRENT, "Boot/recovery resume complete (${activeTorrents.size} active torrent(s))")
             }
             ACTION_STOP_SERVICE -> stopSelf()
         }
@@ -496,7 +510,12 @@ class TorrentCloudService : Service() {
                 if (prefs.remoteServerEnabled) {
                     remoteServer.start(prefs.remoteServerPort)
                 }
-                val keepAwake = prefs.alwaysAwakeMode || prefs.wakeLockEnabled || remoteServer.isRunning.value
+                val keepAwake = BootRecoveryPolicy.shouldAcquireTransferLocks(
+                    keepTransfersActive = prefs.keepTransfersActive,
+                    legacyWakeLockEnabled = prefs.wakeLockEnabled,
+                    hasActiveWork = hasActiveBuiltInTorrents,
+                    remoteServerRunning = remoteServer.isRunning.value
+                )
                 updatePowerAndWifiLocks(
                     enableWakeLock = keepAwake,
                     enableWifiLock = keepAwake
@@ -1451,8 +1470,17 @@ class TorrentCloudService : Service() {
                         )
                     )
                     val resumeFile = resumeFileFor(t)
+                    val existingHandle = synchronized(engineLock) {
+                        if (hash.length == 40) findHandleUnsafe(hash) else null
+                    }
                     synchronized(engineLock) {
-                        mgr.download(ti, saveDir, resumeFile, null, null, flags)
+                        if (existingHandle != null) {
+                            if (useSeqFlag) existingHandle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                            else existingHandle.unsetFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                            existingHandle.resume()
+                        } else {
+                            mgr.download(ti, saveDir, resumeFile, null, null, flags)
+                        }
                     }
                     syncTorrentFilesToDb(hash)
                 } else if (TorrentFileStorage.isRealInfoHash(t.infoHash)) {
@@ -1508,9 +1536,19 @@ class TorrentCloudService : Service() {
                     )
                 )
                 val resumeFile = resumeFileFor(t)
+                val existingHandle = synchronized(engineLock) {
+                    if (hash.length == 40) findHandleUnsafe(hash) else null
+                }
                 synchronized(engineLock) {
-                    mgr.download(ti, saveDir, resumeFile, null, null, flags)
-                    findHandleUnsafe(hash)?.let { TorrentTrackers.boostHandle(it) }
+                    if (existingHandle != null) {
+                        if (useSeqFlag) existingHandle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                        else existingHandle.unsetFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                        existingHandle.resume()
+                        TorrentTrackers.boostHandle(existingHandle)
+                    } else {
+                        mgr.download(ti, saveDir, resumeFile, null, null, flags)
+                        findHandleUnsafe(hash)?.let { TorrentTrackers.boostHandle(it) }
+                    }
                 }
                 syncTorrentFilesToDb(hash)
             } else {
@@ -2058,20 +2096,24 @@ class TorrentCloudService : Service() {
         } else {
             prefs.torrentSandboxCapMb.toLong() * 1024L * 1024L
         }
+        val effectiveSafeHeadroomBytes = SandboxStoragePolicy.resolveProtectedReserveBytes(
+            configuredSafeHeadroomMb = prefs.safeHeadroomMb,
+            mandatoryFloorBytes = profile.minFreeReserveBytes
+        )
         val availableBudgetBytes = if (t.downloadToCloud && effectiveCapForBudget > 0L) {
             TraditionalScheduler.computeAvailableBudgetBytes(
                 capBytes = effectiveCapForBudget,
                 sandboxBytes = currentSandboxBytes,
                 freeDiskBytes = freeDiskBytes,
-                minFreeReserveBytes = profile.minFreeReserveBytes,
+                minFreeReserveBytes = effectiveSafeHeadroomBytes,
                 pendingPieceWriteBytes = profile.maxQueuedDiskBytes.toLong()
             )
         } else null
-        // Elevate perceived fill ratio if physical disk space nears minFreeReserveBytes
+        // Elevate perceived fill ratio if physical disk space nears configured Safe Headroom
         val diskFillRatio = if (freeDiskBytes == Long.MAX_VALUE || effectiveCapForBudget <= 0L) {
             0f
         } else {
-            val usableBudget = (freeDiskBytes - profile.minFreeReserveBytes).coerceAtLeast(0L)
+            val usableBudget = (freeDiskBytes - effectiveSafeHeadroomBytes).coerceAtLeast(0L)
             (1f - (usableBudget.toFloat() / effectiveCapForBudget.toFloat())).coerceIn(0f, 1f)
         }
         val resolvedFillRatio = maxOf(capFillRatio, diskFillRatio)
@@ -2741,7 +2783,12 @@ class TorrentCloudService : Service() {
             if (session != null && nowIdle - idleSinceMs >= IDLE_ENGINE_SHUTDOWN_MS) {
                 shutdownEngineSession("Stopped idle libtorrent4j after 30s to free RAM")
             }
-            val keepIdleAwake = remoteRunning || prefs.alwaysAwakeMode || prefs.wakeLockEnabled
+            val keepIdleAwake = BootRecoveryPolicy.shouldAcquireTransferLocks(
+                keepTransfersActive = prefs.keepTransfersActive,
+                legacyWakeLockEnabled = prefs.wakeLockEnabled,
+                hasActiveWork = false,
+                remoteServerRunning = remoteRunning
+            )
             updatePowerAndWifiLocks(enableWakeLock = keepIdleAwake, enableWifiLock = keepIdleAwake)
             if (remoteRunning) {
                 refreshIdleNotification()
@@ -2759,7 +2806,7 @@ class TorrentCloudService : Service() {
 
         // Dynamic RAM pressure management: gradual stepped peer reduction/recovery validated against PSS & free RAM
         val liveMem = runCatching {
-            val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return@runCatching null
             ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
         }.getOrNull()
         val livePssBytes = if (liveMem != null) com.example.diagnostics.SystemTelemetryMonitor.readProcessPssBytes() else -1L
@@ -2827,16 +2874,21 @@ class TorrentCloudService : Service() {
         val totalPhoneStorageBytes = runCatching {
             android.os.StatFs(applicationContext.filesDir.absolutePath).totalBytes
         }.getOrDefault(profile.totalStorageBytes)
+        val effectiveSafeHeadroomBytes = SandboxStoragePolicy.resolveProtectedReserveBytes(
+            configuredSafeHeadroomMb = prefs.safeHeadroomMb,
+            mandatoryFloorBytes = profile.minFreeReserveBytes
+        )
         val storageSnapshot = SandboxStoragePolicy.computeSnapshot(
             mode = prefs.sandboxLimitModeEnum,
             manualLimitMb = prefs.torrentSandboxCapMb,
             totalPhoneStorageBytes = totalPhoneStorageBytes,
             availablePhysicalStorageBytes = freeDiskBytes,
             currentSandboxUsageBytes = sandboxBytes,
-            protectedReserveBytes = profile.minFreeReserveBytes,
+            protectedReserveBytes = effectiveSafeHeadroomBytes,
             pendingPieceWriteBytes = profile.maxQueuedDiskBytes.toLong(),
             selectedRemainingBytes = selectedRemainingBytes,
-            hasLargeCloudTorrent = hasLargeCloudTorrent
+            hasLargeCloudTorrent = hasLargeCloudTorrent,
+            mandatorySafetyFloorBytes = profile.minFreeReserveBytes
         )
         _sandboxStorageSnapshot.value = storageSnapshot
         val capBytes = storageSnapshot.effectiveLimitBytes
@@ -2889,10 +2941,16 @@ class TorrentCloudService : Service() {
             }
         }
 
-        // Always hold PARTIAL_WAKE_LOCK and WIFI_MODE_FULL_HIGH_PERF while any download, upload, PC remote server, or 24/7 mode is active
+        // Hold PARTIAL_WAKE_LOCK and WIFI_MODE_FULL_HIGH_PERF ONLY while transfers or LAN remote server are legitimately active
+        val shouldHoldLocks = BootRecoveryPolicy.shouldAcquireTransferLocks(
+            keepTransfersActive = prefs.keepTransfersActive,
+            legacyWakeLockEnabled = prefs.wakeLockEnabled,
+            hasActiveWork = hasActiveWork,
+            remoteServerRunning = remoteRunning
+        )
         updatePowerAndWifiLocks(
-            enableWakeLock = hasActiveWork || remoteRunning || prefs.alwaysAwakeMode || prefs.wakeLockEnabled,
-            enableWifiLock = hasActiveWork || remoteRunning || prefs.alwaysAwakeMode || prefs.wakeLockEnabled
+            enableWakeLock = shouldHoldLocks,
+            enableWifiLock = shouldHoldLocks
         )
 
         var totalDl = 0L
@@ -3402,34 +3460,43 @@ class TorrentCloudService : Service() {
                 it.stateEnum !in listOf(TorrentState.COMPLETED, TorrentState.ERROR, TorrentState.PAUSED)
         }
         val selectedRemainingBytes = computeSelectedRemainingBytes(torrents)
+        val effectiveSafeHeadroomBytes = SandboxStoragePolicy.resolveProtectedReserveBytes(
+            configuredSafeHeadroomMb = prefs.safeHeadroomMb,
+            mandatoryFloorBytes = profile.minFreeReserveBytes
+        )
         val snapshot = SandboxStoragePolicy.computeSnapshot(
             mode = prefs.sandboxLimitModeEnum,
             manualLimitMb = prefs.torrentSandboxCapMb,
             totalPhoneStorageBytes = totalPhoneStorageBytes,
             availablePhysicalStorageBytes = freeDiskBytes,
             currentSandboxUsageBytes = sandboxBytes,
-            protectedReserveBytes = profile.minFreeReserveBytes,
+            protectedReserveBytes = effectiveSafeHeadroomBytes,
             pendingPieceWriteBytes = profile.maxQueuedDiskBytes.toLong(),
             selectedRemainingBytes = selectedRemainingBytes,
-            hasLargeCloudTorrent = hasLargeCloudTorrent
+            hasLargeCloudTorrent = hasLargeCloudTorrent,
+            mandatorySafetyFloorBytes = profile.minFreeReserveBytes
         )
         _sandboxStorageSnapshot.value = snapshot
         lastCapBytes = snapshot.effectiveLimitBytes
         lastPauseThresholdBytes = snapshot.pauseThresholdBytes
         lastResumeThresholdBytes = snapshot.resumeThresholdBytes
         lastLargeCapActive = snapshot.isLargeTorrentCapActive
-        pausedForCap = snapshot.currentSandboxUsageBytes >= snapshot.pauseThresholdBytes && snapshot.pauseThresholdBytes > 0L
+        val belowSafeHeadroom = freeDiskBytes != Long.MAX_VALUE && freeDiskBytes < snapshot.protectedReserveBytes
+        pausedForCap = belowSafeHeadroom ||
+            snapshot.remainingSandboxCapacityBytes == 0L ||
+            (snapshot.currentSandboxUsageBytes >= snapshot.pauseThresholdBytes && snapshot.pauseThresholdBytes > 0L)
         emitConveyorStatus(force = true) {
             it.copy(
                 sandboxUsedBytes = sandboxBytes,
                 sandboxCapBytes = snapshot.effectiveLimitBytes
             )
         }
-        // Increasing the limit allows safe resume immediately; decreasing never deletes or truncates files.
+        // Increasing the limit or lowering Safe Headroom allows safe resume immediately;
+        // decreasing allocation or raising Safe Headroom never deletes or truncates files.
         instantResumeIfSpaceAvailable(sandboxBytes)
         AppEventLogger.info(
             EventCategory.SANDBOX_STORAGE,
-            "Policy applied: mode=${snapshot.mode.name}, configured=${SandboxStoragePolicy.formatGb(snapshot.configuredLimitBytes)}, effective=${SandboxStoragePolicy.formatGb(snapshot.effectiveLimitBytes)}, remaining=${SandboxStoragePolicy.formatGb(snapshot.remainingSandboxCapacityBytes)}"
+            "Policy applied: mode=${snapshot.mode.name}, configured=${SandboxStoragePolicy.formatGb(snapshot.configuredLimitBytes)}, effective=${SandboxStoragePolicy.formatGb(snapshot.effectiveLimitBytes)}, safeHeadroom=${SandboxStoragePolicy.formatGb(snapshot.protectedReserveBytes)}, remaining=${SandboxStoragePolicy.formatGb(snapshot.remainingSandboxCapacityBytes)}"
         )
     }
 
@@ -3446,16 +3513,21 @@ class TorrentCloudService : Service() {
                 it.totalBytes > LARGE_TORRENT_THRESHOLD_BYTES &&
                 it.stateEnum !in listOf(TorrentState.COMPLETED, TorrentState.ERROR, TorrentState.PAUSED)
         }
+        val effectiveSafeHeadroomBytes = SandboxStoragePolicy.resolveProtectedReserveBytes(
+            configuredSafeHeadroomMb = prefs.safeHeadroomMb,
+            mandatoryFloorBytes = profile.minFreeReserveBytes
+        )
         val snapshot = SandboxStoragePolicy.computeSnapshot(
             mode = prefs.sandboxLimitModeEnum,
             manualLimitMb = prefs.torrentSandboxCapMb,
             totalPhoneStorageBytes = totalPhoneStorageBytes,
             availablePhysicalStorageBytes = freeDiskBytes,
             currentSandboxUsageBytes = sandboxBytes,
-            protectedReserveBytes = profile.minFreeReserveBytes,
+            protectedReserveBytes = effectiveSafeHeadroomBytes,
             pendingPieceWriteBytes = profile.maxQueuedDiskBytes.toLong(),
             selectedRemainingBytes = computeSelectedRemainingBytes(torrents),
-            hasLargeCloudTorrent = hasLargeCloudTorrent
+            hasLargeCloudTorrent = hasLargeCloudTorrent,
+            mandatorySafetyFloorBytes = profile.minFreeReserveBytes
         )
         _sandboxStorageSnapshot.value = snapshot
         lastCapBytes = snapshot.effectiveLimitBytes
@@ -3674,8 +3746,8 @@ class TorrentCloudService : Service() {
         if (enableWakeLock) {
             if (wakeLock == null || (now - lastWakeLockRenewMs >= 30 * 60 * 1000L)) {
                 runCatching {
-                    val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-                    val lock = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AirMount::TorrentCloudLock").apply {
+                    val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return@runCatching
+                    val lock = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GaliiAirDriw::TorrentCloudLock").apply {
                         setReferenceCounted(false)
                     }
                     // Renew for 60 minutes so multi-hour transfers & PC remote server stay responsive
@@ -3692,8 +3764,8 @@ class TorrentCloudService : Service() {
         if (enableWifiLock) {
             if (wifiLock == null) {
                 runCatching {
-                    val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-                    wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "AirMount::TorrentWifiLock").apply {
+                    val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return@runCatching
+                    wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "GaliiAirDriw::TorrentWifiLock").apply {
                         setReferenceCounted(false)
                         acquire()
                     }
@@ -3707,8 +3779,11 @@ class TorrentCloudService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(CHANNEL_ID, "AirDrive Lite Torrent Engine", NotificationManager.IMPORTANCE_LOW)
-            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+            runCatching {
+                val nm = getSystemService(NotificationManager::class.java) ?: return
+                val channel = NotificationChannel(CHANNEL_ID, "Galii Air Driw Torrent Engine", NotificationManager.IMPORTANCE_LOW)
+                nm.createNotificationChannel(channel)
+            }
         }
     }
 
@@ -3726,10 +3801,17 @@ class TorrentCloudService : Service() {
 
     private fun startForegroundCompat(title: String, text: String) {
         val notif = buildNotification(title, text)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIF_ID, notif)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
+        }.onFailure { err ->
+            AppEventLogger.warn(
+                EventCategory.TORRENT,
+                "Foreground promotion deferred safely: ${err::class.java.simpleName}: ${err.message}"
+            )
         }
     }
 
@@ -3737,7 +3819,7 @@ class TorrentCloudService : Service() {
         if (title == lastNotifTitle && text == lastNotifText) return
         lastNotifTitle = title
         lastNotifText = text
-        runCatching { getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification(title, text)) }
+        runCatching { getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, buildNotification(title, text)) }
     }
 
     private fun formatRate(bps: Long): String = when {
@@ -3885,7 +3967,8 @@ class TorrentCloudService : Service() {
     // Android 15/16+ (targetSdk 35+) requires dataSync FGS to stop cleanly on timeout to prevent fatal RemoteServiceException.
     // Not invoked on Android 11 (API 30), where there is no 6-hour dataSync limit.
     override fun onTimeout(startId: Int, fgsType: Int) {
-        AppEventLogger.warn(EventCategory.TORRENT, "Foreground service timeout — saving resume data and pausing engine cleanly")
+        val msg = "Paused by Android dataSync time limit — tap to resume"
+        AppEventLogger.warn(EventCategory.TORRENT, "Foreground service timeout (type=$fgsType) — saving resume data and pausing engine cleanly")
         if (::remoteServer.isInitialized) remoteServer.stop()
         val reqCount = requestSaveResumeDataForAll()
         if (reqCount > 0) {
@@ -3898,6 +3981,17 @@ class TorrentCloudService : Service() {
             synchronized(engineLock) { session?.pause() }
         }
         updatePowerAndWifiLocks(enableWakeLock = false, enableWifiLock = false)
+        isServiceRunning = false
+        if (::app.isInitialized) {
+            scope.launch {
+                runCatching { app.preferencesRepository.setBootRecoveryState(msg, needsUserTap = true) }
+            }
+        }
+        BootRecoveryPolicy.postTapToResumeNotification(
+            context = applicationContext,
+            title = "Galii Air Driw — Tap to resume",
+            body = msg
+        )
         stopSelf(startId)
     }
 
@@ -4048,7 +4142,36 @@ class TorrentCloudService : Service() {
         @Volatile
         var isServiceRunning: Boolean = false
         @Volatile
+        var isUiInForeground: Boolean = false
+        @Volatile
         private var activeSessionRef: SessionManager? = null
+
+        fun isHandleActive(infoHash: String): Boolean = synchronized(sessionLock) {
+            val mgr = activeSessionRef ?: return false
+            val clean = infoHash.trim().lowercase()
+            if (clean.length != 40) return false
+            runCatching { mgr.find(Sha1Hash.parseHex(clean))?.isValid == true }.getOrDefault(false)
+        }
+
+        /**
+         * Attempts to start TorrentCloudService for recovery and honestly reports whether
+         * Android allowed the foreground-service launch. Never bypasses OS restrictions.
+         */
+        fun startForRecovery(context: Context): Boolean {
+            val intent = Intent(context, TorrentCloudService::class.java).apply {
+                action = ACTION_BOOT_RESUME
+            }
+            return runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
+                else context.startService(intent)
+                true
+            }.onFailure { err ->
+                AppEventLogger.warn(
+                    EventCategory.TORRENT,
+                    "Recovery FGS start restricted by OS: ${err::class.java.simpleName}: ${err.message}"
+                )
+            }.getOrDefault(false)
+        }
 
         const val EXTRA_TORRENT_ID = "torrent_id"
         const val EXTRA_FILE_INDEX = "file_index"
@@ -4360,8 +4483,16 @@ class TorrentCloudService : Service() {
                 else context.startService(intent)
             }.onFailure { err ->
                 AppEventLogger.warn(EventCategory.TORRENT, "startForegroundService failed for $action: ${err::class.java.simpleName}: ${err.message}")
-                runCatching { context.startService(intent) }.onFailure { fallbackErr ->
-                    AppEventLogger.error(EventCategory.TORRENT, "startService fallback failed for $action: ${fallbackErr::class.java.simpleName}: ${fallbackErr.message}")
+                if (BootRecoveryPolicy.isForegroundServiceRestrictionError(err)) {
+                    BootRecoveryPolicy.postTapToResumeNotification(
+                        context = context,
+                        title = "Galii Air Driw — Tap to resume",
+                        body = "Android prevented starting transfers from the background. Tap to open and resume."
+                    )
+                } else {
+                    runCatching { context.startService(intent) }.onFailure { fallbackErr ->
+                        AppEventLogger.error(EventCategory.TORRENT, "startService fallback failed for $action: ${fallbackErr::class.java.simpleName}: ${fallbackErr.message}")
+                    }
                 }
             }
         }

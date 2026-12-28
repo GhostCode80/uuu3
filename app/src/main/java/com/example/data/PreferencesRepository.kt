@@ -24,11 +24,17 @@ class PreferencesRepository(private val context: Context) {
         val SANDBOX_LIMIT_MODE = stringPreferencesKey("sandbox_limit_mode")
         val TORRENT_SANDBOX_CAP_GB = intPreferencesKey("torrent_sandbox_cap_gb")
         val TORRENT_SANDBOX_CAP_MB = intPreferencesKey("torrent_sandbox_cap_mb")
+        val SAFE_HEADROOM_MB = intPreferencesKey("safe_headroom_mb")
         val SRTF_WINDOW_SIZE = intPreferencesKey("srtf_window_size")
         val SKIP_SIDECAR_METADATA = booleanPreferencesKey("skip_sidecar_metadata")
         val DOWNLOAD_SUBTITLES_LAST = booleanPreferencesKey("download_subtitles_last")
         val WAKE_LOCK_ENABLED = booleanPreferencesKey("wake_lock_enabled")
         val ALWAYS_AWAKE_MODE = booleanPreferencesKey("always_awake_mode")
+        val KEEP_TRANSFERS_ACTIVE = booleanPreferencesKey("keep_transfers_active")
+        val AUTO_RESUME_AFTER_REBOOT = booleanPreferencesKey("auto_resume_after_reboot")
+        val BOOT_RECOVERY_STATUS = stringPreferencesKey("boot_recovery_status")
+        val BOOT_RECOVERY_NEEDS_USER_TAP = booleanPreferencesKey("boot_recovery_needs_user_tap")
+        val BOOT_RECOVERY_TIMESTAMP_MS = androidx.datastore.preferences.core.longPreferencesKey("boot_recovery_timestamp_ms")
         val AUTO_RESTART_STALLED = booleanPreferencesKey("auto_restart_stalled")
         val STALL_MIN_SPEED_KBPS = intPreferencesKey("stall_min_speed_kbps")
         val STALL_CHECK_INTERVAL_SEC = intPreferencesKey("stall_check_interval_sec")
@@ -44,6 +50,11 @@ class PreferencesRepository(private val context: Context) {
         val UPLOAD_BANDWIDTH_LIMIT_KBPS = intPreferencesKey("upload_bandwidth_limit_kbps")
         val SAVE_CREDS_SECURELY = booleanPreferencesKey("save_creds_securely")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val ANIMATIONS_ENABLED = booleanPreferencesKey("animations_enabled")
+        val NOTIF_DOWNLOADS_ENABLED = booleanPreferencesKey("notif_downloads_enabled")
+        val NOTIF_UPLOADS_ENABLED = booleanPreferencesKey("notif_uploads_enabled")
+        val NOTIF_STORAGE_WARNINGS_ENABLED = booleanPreferencesKey("notif_storage_warnings_enabled")
+        val NOTIF_RECOVERY_ENABLED = booleanPreferencesKey("notif_recovery_enabled")
         val UPLINK_GUARD_ENABLED = booleanPreferencesKey("uplink_guard_enabled")
         val LAST_TORRENT_ADD_MODE = stringPreferencesKey("last_torrent_add_mode")
         val TORRENT_ENGINE_PROFILE = stringPreferencesKey("torrent_engine_profile")
@@ -115,9 +126,13 @@ class PreferencesRepository(private val context: Context) {
             defaultReadOnly = prefs[Keys.DEFAULT_READ_ONLY] ?: false,
             autoMountOnStartup = prefs[Keys.AUTO_MOUNT_STARTUP] ?: true,
             globalCacheLimitMb = prefs[Keys.GLOBAL_CACHE_LIMIT_MB] ?: 512,
-            sandboxLimitMode = prefs[Keys.SANDBOX_LIMIT_MODE] ?: "AUTOMATIC",
+            sandboxLimitMode = prefs[Keys.SANDBOX_LIMIT_MODE] ?: "MANUAL",
             torrentSandboxCapGb = (prefs[Keys.TORRENT_SANDBOX_CAP_MB]?.let { it / 1024 } ?: prefs[Keys.TORRENT_SANDBOX_CAP_GB] ?: 6),
             torrentSandboxCapMb = prefs[Keys.TORRENT_SANDBOX_CAP_MB] ?: 6656,
+            safeHeadroomMb = (prefs[Keys.SAFE_HEADROOM_MB] ?: 0).coerceIn(
+                0,
+                com.example.torrent.SandboxStoragePolicy.MAX_SAFE_HEADROOM_MB
+            ),
             srtfWindowSize = prefs[Keys.SRTF_WINDOW_SIZE] ?: 4,
             skipSidecarMetadata = prefs[Keys.SKIP_SIDECAR_METADATA] ?: true,
             downloadSubtitlesLast = prefs[Keys.DOWNLOAD_SUBTITLES_LAST] ?: true,
@@ -146,6 +161,11 @@ class PreferencesRepository(private val context: Context) {
             traditionalSeedRatioLimit = (prefs[Keys.TRAD_SEED_RATIO_LIMIT]?.toFloatOrNull() ?: 1.0f).coerceIn(0f, 100f),
             wakeLockEnabled = prefs[Keys.WAKE_LOCK_ENABLED] ?: false,
             alwaysAwakeMode = prefs[Keys.ALWAYS_AWAKE_MODE] ?: true,
+            keepTransfersActive = prefs[Keys.KEEP_TRANSFERS_ACTIVE] ?: (prefs[Keys.ALWAYS_AWAKE_MODE] ?: true),
+            autoResumeAfterReboot = prefs[Keys.AUTO_RESUME_AFTER_REBOOT] ?: true,
+            bootRecoveryStatus = prefs[Keys.BOOT_RECOVERY_STATUS] ?: "",
+            bootRecoveryNeedsUserTap = prefs[Keys.BOOT_RECOVERY_NEEDS_USER_TAP] ?: false,
+            bootRecoveryTimestampMs = prefs[Keys.BOOT_RECOVERY_TIMESTAMP_MS] ?: 0L,
             autoRestartStalled = prefs[Keys.AUTO_RESTART_STALLED] ?: true,
             stallMinSpeedKbps = (prefs[Keys.STALL_MIN_SPEED_KBPS] ?: 30).coerceIn(10, 500),
             stallCheckIntervalSec = (prefs[Keys.STALL_CHECK_INTERVAL_SEC] ?: 20).coerceIn(5, 300),
@@ -161,6 +181,11 @@ class PreferencesRepository(private val context: Context) {
             uploadBandwidthLimitKbps = (prefs[Keys.UPLOAD_BANDWIDTH_LIMIT_KBPS] ?: 0).coerceAtLeast(0),
             saveCredentialsSecurely = prefs[Keys.SAVE_CREDS_SECURELY] ?: true,
             themeMode = prefs[Keys.THEME_MODE] ?: "DARK",
+            animationsEnabled = prefs[Keys.ANIMATIONS_ENABLED] ?: true,
+            notifDownloadsEnabled = prefs[Keys.NOTIF_DOWNLOADS_ENABLED] ?: true,
+            notifUploadsEnabled = prefs[Keys.NOTIF_UPLOADS_ENABLED] ?: true,
+            notifStorageWarningsEnabled = prefs[Keys.NOTIF_STORAGE_WARNINGS_ENABLED] ?: true,
+            notifRecoveryEnabled = prefs[Keys.NOTIF_RECOVERY_ENABLED] ?: true,
             remoteServerEnabled = prefs[Keys.REMOTE_SERVER_ENABLED] ?: false,
             remoteServerPort = (prefs[Keys.REMOTE_SERVER_PORT] ?: 8080).coerceIn(1024, 65535),
             remoteServerPinHash = prefs[Keys.REMOTE_SERVER_PIN_HASH] ?: "",
@@ -262,6 +287,24 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Persists user-configured Safe Headroom (MB). Passing 0 resets to the existing
+     * device-profile default reserve (profile.minFreeReserveBytes).
+     */
+    suspend fun setSafeHeadroomMb(headroomMb: Int) {
+        val clamped = if (headroomMb <= 0) {
+            0
+        } else {
+            headroomMb.coerceIn(
+                com.example.torrent.SandboxStoragePolicy.MIN_SAFE_HEADROOM_MB,
+                com.example.torrent.SandboxStoragePolicy.MAX_SAFE_HEADROOM_MB
+            )
+        }
+        context.airMountPrefs.edit {
+            it[Keys.SAFE_HEADROOM_MB] = clamped
+        }
+    }
+
     suspend fun setSrtfWindowSize(size: Int) {
         context.airMountPrefs.edit { it[Keys.SRTF_WINDOW_SIZE] = size.coerceIn(1, 16) }
     }
@@ -279,7 +322,40 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun setAlwaysAwakeMode(enabled: Boolean) {
-        context.airMountPrefs.edit { it[Keys.ALWAYS_AWAKE_MODE] = enabled }
+        context.airMountPrefs.edit {
+            it[Keys.ALWAYS_AWAKE_MODE] = enabled
+            it[Keys.KEEP_TRANSFERS_ACTIVE] = enabled
+        }
+    }
+
+    suspend fun setKeepTransfersActive(enabled: Boolean) {
+        context.airMountPrefs.edit {
+            it[Keys.KEEP_TRANSFERS_ACTIVE] = enabled
+            it[Keys.ALWAYS_AWAKE_MODE] = enabled
+        }
+    }
+
+    suspend fun setAutoResumeAfterReboot(enabled: Boolean) {
+        context.airMountPrefs.edit {
+            it[Keys.AUTO_RESUME_AFTER_REBOOT] = enabled
+            if (!enabled) {
+                it[Keys.BOOT_RECOVERY_NEEDS_USER_TAP] = false
+                it[Keys.BOOT_RECOVERY_STATUS] = "Auto-resume disabled"
+                it[Keys.BOOT_RECOVERY_TIMESTAMP_MS] = System.currentTimeMillis()
+            }
+        }
+    }
+
+    suspend fun setBootRecoveryState(
+        status: String,
+        needsUserTap: Boolean,
+        timestampMs: Long = System.currentTimeMillis()
+    ) {
+        context.airMountPrefs.edit {
+            it[Keys.BOOT_RECOVERY_STATUS] = status
+            it[Keys.BOOT_RECOVERY_NEEDS_USER_TAP] = needsUserTap
+            it[Keys.BOOT_RECOVERY_TIMESTAMP_MS] = timestampMs
+        }
     }
 
     suspend fun setAutoRestartStalled(enabled: Boolean) {
@@ -320,6 +396,24 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setThemeMode(mode: String) {
         context.airMountPrefs.edit { it[Keys.THEME_MODE] = mode }
+    }
+
+    suspend fun setAnimationsEnabled(enabled: Boolean) {
+        context.airMountPrefs.edit { it[Keys.ANIMATIONS_ENABLED] = enabled }
+    }
+
+    suspend fun setNotificationPreferences(
+        downloads: Boolean,
+        uploads: Boolean,
+        storageWarnings: Boolean,
+        recovery: Boolean
+    ) {
+        context.airMountPrefs.edit {
+            it[Keys.NOTIF_DOWNLOADS_ENABLED] = downloads
+            it[Keys.NOTIF_UPLOADS_ENABLED] = uploads
+            it[Keys.NOTIF_STORAGE_WARNINGS_ENABLED] = storageWarnings
+            it[Keys.NOTIF_RECOVERY_ENABLED] = recovery
+        }
     }
 
     suspend fun setUplinkGuardEnabled(enabled: Boolean) {

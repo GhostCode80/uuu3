@@ -84,10 +84,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 
 enum class AppTab(val label: String) {
-    DASHBOARD("Dashboard"),
-    TORRENTS("Downloads"),
-    TRANSFERS("Uploads"),
-    DRIVES("Drives"),
+    DOWNLOADS("Downloads"),
+    CLOUD("Cloud"),
+    STORAGE("Storage"),
+    DIAGNOSTICS("Diagnostics"),
     SETTINGS("Settings")
 }
 
@@ -330,31 +330,37 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
                     !it.localDeleted
             }
             .sumOf { (it.sizeBytes - it.downloadedBytes).coerceAtLeast(0L) }
+        val protectedReserveBytes = com.example.torrent.SandboxStoragePolicy.resolveProtectedReserveBytes(
+            configuredSafeHeadroomMb = prefs.safeHeadroomMb,
+            mandatoryFloorBytes = deviceProfileCached.minFreeReserveBytes
+        )
         com.example.torrent.SandboxStoragePolicy.computeSnapshot(
             mode = prefs.sandboxLimitModeEnum,
             manualLimitMb = prefs.torrentSandboxCapMb,
             totalPhoneStorageBytes = totalStorage,
             availablePhysicalStorageBytes = availStorage,
             currentSandboxUsageBytes = usedBytes,
-            protectedReserveBytes = deviceProfileCached.minFreeReserveBytes,
+            protectedReserveBytes = protectedReserveBytes,
             pendingPieceWriteBytes = deviceProfileCached.maxQueuedDiskBytes.toLong(),
             selectedRemainingBytes = selectedRemaining,
-            hasLargeCloudTorrent = hasLargeCloud
+            hasLargeCloudTorrent = hasLargeCloud,
+            mandatorySafetyFloorBytes = deviceProfileCached.minFreeReserveBytes
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = com.example.torrent.SandboxStoragePolicy.computeSnapshot(
-            mode = com.example.torrent.SandboxLimitMode.AUTOMATIC,
+            mode = com.example.torrent.SandboxLimitMode.MANUAL,
             manualLimitMb = 6656,
             totalPhoneStorageBytes = 0L,
             availablePhysicalStorageBytes = 0L,
             currentSandboxUsageBytes = 0L,
-            protectedReserveBytes = com.example.torrent.SandboxStoragePolicy.MIN_FLOOR_BYTES
+            protectedReserveBytes = com.example.torrent.SandboxStoragePolicy.MIN_FLOOR_BYTES,
+            mandatorySafetyFloorBytes = com.example.torrent.SandboxStoragePolicy.MIN_FLOOR_BYTES
         )
     )
 
-    private val _currentTab = MutableStateFlow(AppTab.DASHBOARD)
+    private val _currentTab = MutableStateFlow(AppTab.DOWNLOADS)
     val currentTab: StateFlow<AppTab> = _currentTab.asStateFlow()
 
     private val _explorerState = MutableStateFlow(ExplorerUiState())
@@ -456,6 +462,7 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
 
     fun setUiStarted(started: Boolean) {
         _isUiStarted.value = started
+        TorrentCloudService.isUiInForeground = started
     }
 
     fun updateMaxConcurrentUploads(count: Int) {
@@ -486,7 +493,8 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
     fun selectTab(tab: AppTab) {
         _explorerOpen.value = false
         _currentTab.value = tab
-        if (tab == AppTab.SETTINGS) refreshCacheStats()
+        if (tab == AppTab.SETTINGS || tab == AppTab.STORAGE) refreshCacheStats()
+        if (tab == AppTab.DIAGNOSTICS) refreshBlackBoxStats()
     }
 
     fun closeExplorer() {
@@ -1442,7 +1450,7 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
             return
         }
         val relPath = if (t.autoManage && t.category.isNotBlank()) "/Torrents/${t.category}" else "/Torrents"
-        selectTab(AppTab.DRIVES)
+        selectTab(AppTab.CLOUD)
         openDriveInExplorer(localDrive, relPath)
     }
 
@@ -1677,6 +1685,28 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
         val modeLabel = if (mode == com.example.torrent.SandboxLimitMode.AUTOMATIC) "Automatic" else "Manual (${String.format(java.util.Locale.US, "%.1f GB", manualLimitMb / 1024f)})"
         emitMessage("Sandbox storage policy applied: $modeLabel")
     }
+    fun applySafeHeadroomMb(headroomMb: Int) = viewModelScope.launch {
+        val floorBytes = deviceProfileCached.minFreeReserveBytes
+        val effectiveBytes = com.example.torrent.SandboxStoragePolicy.resolveProtectedReserveBytes(
+            configuredSafeHeadroomMb = headroomMb,
+            mandatoryFloorBytes = floorBytes
+        )
+        val persistedMb = if (headroomMb <= 0) {
+            0
+        } else {
+            (effectiveBytes / com.example.torrent.SandboxStoragePolicy.MIB).toInt()
+        }
+        prefsRepo.setSafeHeadroomMb(persistedMb)
+        if (TorrentCloudService.isServiceRunning) {
+            TorrentCloudService.sendAction(app, TorrentCloudService.ACTION_APPLY_STORAGE_POLICY)
+        }
+        val label = if (persistedMb <= 0) {
+            "Default (${com.example.torrent.SandboxStoragePolicy.formatGbTrim(floorBytes)})"
+        } else {
+            com.example.torrent.SandboxStoragePolicy.formatGbTrim(effectiveBytes)
+        }
+        emitMessage("Safe Headroom applied: $label")
+    }
     fun updateSrtfWindowSize(size: Int) = viewModelScope.launch { prefsRepo.setSrtfWindowSize(size) }
     fun updateSkipSidecarMetadata(enabled: Boolean) = viewModelScope.launch { prefsRepo.setSkipSidecarMetadata(enabled) }
     fun updateDownloadSubtitlesLast(enabled: Boolean) = viewModelScope.launch { prefsRepo.setDownloadSubtitlesLast(enabled) }
@@ -1693,9 +1723,51 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
     fun updateWakeLock(enabled: Boolean) = viewModelScope.launch { prefsRepo.setWakeLockEnabled(enabled) }
     fun updateAlwaysAwakeMode(enabled: Boolean) = viewModelScope.launch {
         prefsRepo.setAlwaysAwakeMode(enabled)
-        if (enabled) {
+        if (enabled && TorrentCloudService.isUiInForeground) {
             TorrentCloudService.sendAction(getApplication(), TorrentCloudService.ACTION_BOOT_RESUME)
         }
+    }
+    fun updateKeepTransfersActive(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setKeepTransfersActive(enabled)
+        emitMessage(
+            if (enabled) "Keep Transfers Active enabled (active-only wake locks)"
+            else "Keep Transfers Active disabled — locks released when idle"
+        )
+    }
+    fun updateAutoResumeAfterReboot(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setAutoResumeAfterReboot(enabled)
+        if (enabled) {
+            com.example.workers.ServiceWatchdogWorker.schedule(app)
+            emitMessage("Auto-Resume After Reboot enabled")
+        } else {
+            emitMessage("Auto-Resume After Reboot disabled")
+        }
+    }
+    fun resumeAfterUserTap() = viewModelScope.launch {
+        com.example.torrent.BootRecoveryPolicy.clearTapToResumeNotification(app)
+        val started = TorrentCloudService.startForRecovery(app)
+        if (started) {
+            prefsRepo.setBootRecoveryState("Resuming active transfers…", needsUserTap = false)
+            emitMessage("Resuming active transfers")
+        } else {
+            prefsRepo.setBootRecoveryState(
+                "Could not start engine service — check battery restrictions",
+                needsUserTap = true
+            )
+            emitMessage("Android blocked service start — check battery settings")
+        }
+    }
+
+    fun updateAnimationsEnabled(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setAnimationsEnabled(enabled)
+    }
+    fun updateNotificationPreferences(
+        downloads: Boolean,
+        uploads: Boolean,
+        storageWarnings: Boolean,
+        recovery: Boolean
+    ) = viewModelScope.launch {
+        prefsRepo.setNotificationPreferences(downloads, uploads, storageWarnings, recovery)
     }
 
     fun updateAutoRestartStalled(enabled: Boolean) = viewModelScope.launch {
@@ -1798,7 +1870,7 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 app.startActivity(fallback)
-            }.onFailure { emitMessage("Open the system Files app to see AirDrive Lite Drives") }
+            }.onFailure { emitMessage("Open the system Files app to see Galii Air Driw Storage") }
         }
     }
 

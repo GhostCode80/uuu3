@@ -1027,7 +1027,7 @@ object BlackBoxLogger {
             Intent(Intent.ACTION_SEND_MULTIPLE).apply {
                 type = "text/plain"
                 putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-                putExtra(Intent.EXTRA_SUBJECT, "AirDrive Lite — Full Diagnostic Report")
+                putExtra(Intent.EXTRA_SUBJECT, "Galii Air Driw — Full Diagnostic Report")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         }.getOrNull()

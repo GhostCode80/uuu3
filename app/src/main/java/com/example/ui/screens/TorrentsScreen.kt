@@ -47,8 +47,11 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -228,6 +231,8 @@ fun TorrentsScreen(
     ledgerByHash: Map<String, List<TorrentTaskLedgerEntity>> = emptyMap(),
     progressByTorrentId: Map<String, TorrentProgressMetrics> = emptyMap(),
     dashboardProgress: DashboardProgressSummary = DashboardProgressSummary(),
+    hasRecoveryAlert: Boolean = false,
+    onOpenNotifications: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -311,6 +316,43 @@ fun TorrentsScreen(
                 .padding(bottom = innerPadding.calculateBottomPadding()),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            // Top header bar with Notifications bell
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 720.dp)
+                    .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Downloads",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = glass.textPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${torrents.size} torrent${if (torrents.size == 1) "" else "s"} • ${activeEngineProfile.label}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = glass.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = onOpenNotifications,
+                    modifier = Modifier.testTag("downloads_notifications_button")
+                ) {
+                    if (hasRecoveryAlert) {
+                        BadgedBox(badge = { Badge(containerColor = AirAmber) }) {
+                            Icon(Icons.Filled.Notifications, contentDescription = "Notifications", tint = glass.textPrimary)
+                        }
+                    } else {
+                        Icon(Icons.Filled.Notifications, contentDescription = "Notifications", tint = glass.textPrimary)
+                    }
+                }
+            }
             // Segmented Dual Engine Profile Toggle at top of Downloads
             com.example.ui.components.EngineProfileToggleBar(
                 activeProfile = activeEngineProfile,
@@ -319,7 +361,7 @@ fun TorrentsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 720.dp)
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
             )
             LazyColumn(
                 modifier = Modifier

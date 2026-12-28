@@ -121,9 +121,12 @@ fun BlackBoxLogScreen(
     onRunAnalysis: () -> Unit,
     onExportReport: () -> Unit,
     onClearLogs: () -> Unit,
+    embedded: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    BackHandler(onBack = onBack)
+    if (!embedded) {
+        BackHandler(onBack = onBack)
+    }
     val glass = LocalLiquidGlassPalette.current
 
     var selectedPill by remember { mutableStateOf(LogFilterPill.ALL) }
@@ -187,13 +190,20 @@ fun BlackBoxLogScreen(
         String.format(Locale.US, "%.2f MB / %d MB", logsFolderBytes / (1024.0 * 1024.0), retentionMb)
     }
 
-    AmbientMeshBackground(modifier = modifier) {
+    val contentBlock: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .then(
+                    if (embedded) {
+                        Modifier.padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 92.dp)
+                    } else {
+                        Modifier
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .windowInsetsPadding(WindowInsets.navigationBars)
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                    }
+                )
         ) {
             // Top bar
             LiquidGlassCard(cornerRadius = 20.dp, tintAlpha = 0.68f) {
@@ -203,15 +213,19 @@ fun BlackBoxLogScreen(
                         .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.testTag("blackbox_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = glass.textPrimary
-                        )
+                    if (!embedded) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("blackbox_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = glass.textPrimary
+                            )
+                        }
+                    } else {
+                        Spacer(Modifier.width(8.dp))
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -512,6 +526,11 @@ fun BlackBoxLogScreen(
                 }
             }
         }
+    }
+    if (embedded) {
+        Box(modifier = modifier.fillMaxSize()) { contentBlock() }
+    } else {
+        AmbientMeshBackground(modifier = modifier) { contentBlock() }
     }
 }
 

@@ -31,23 +31,25 @@ object CompletionNotifier {
 
     private fun ensureChannel(context: Context, nm: NotificationManager) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-                nm.createNotificationChannel(
-                    NotificationChannel(
-                        CHANNEL_ID,
-                        "Completed Uploads & Downloads",
-                        NotificationManager.IMPORTANCE_LOW
-                    ).apply {
-                        description = "Shows up to the 5 most recent verified transfer completions"
-                    }
-                )
+            runCatching {
+                if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                    nm.createNotificationChannel(
+                        NotificationChannel(
+                            CHANNEL_ID,
+                            "Completed Uploads & Downloads",
+                            NotificationManager.IMPORTANCE_LOW
+                        ).apply {
+                            description = "Shows up to the 5 most recent verified transfer completions"
+                        }
+                    )
+                }
             }
         }
     }
 
     fun notifyCompleted(context: Context, title: String, subtitle: String) {
-        val appCtx = context.applicationContext
-        val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val appCtx = context.applicationContext ?: return
+        val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         ensureChannel(appCtx, nm)
 
         val idsToCancel = mutableListOf<Int>()
@@ -59,7 +61,7 @@ object CompletionNotifier {
                 .split(',')
                 .mapNotNull { it.toIntOrNull() }
                 .toMutableList()
-            val seq = prefs.getInt(KEY_NEXT_ID, 0)
+            val seq = prefs.getInt(KEY_NEXT_ID, 0).coerceAtLeast(0)
             notifId = BASE_ID + (seq % ID_RANGE)
             existing.add(notifId)
             while (existing.size > MAX_COMPLETED_HISTORY) {
@@ -102,8 +104,8 @@ object CompletionNotifier {
     }
 
     fun clearAll(context: Context) {
-        val appCtx = context.applicationContext
-        val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val appCtx = context.applicationContext ?: return
+        val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val existing = synchronized(lock) {
             val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val list = prefs.getString(KEY_IDS, "")

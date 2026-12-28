@@ -89,9 +89,11 @@ fun DashboardScreen(
     profileSwitchState: ProfileSwitchState = ProfileSwitchState.Idle,
     onSwitchEngineProfile: (TorrentEngineProfile) -> Unit = {},
     sandboxStorageSnapshot: com.example.torrent.SandboxStorageSnapshot? = null,
-    sandboxLimitMode: com.example.torrent.SandboxLimitMode = com.example.torrent.SandboxLimitMode.AUTOMATIC,
+    sandboxLimitMode: com.example.torrent.SandboxLimitMode = com.example.torrent.SandboxLimitMode.MANUAL,
     sandboxManualLimitMb: Int = sandboxCapGb * 1024,
     onApplySandboxStoragePolicy: (com.example.torrent.SandboxLimitMode, Int) -> Unit = { _, _ -> },
+    configuredSafeHeadroomMb: Int = 0,
+    onApplySafeHeadroomMb: (Int) -> Unit = {},
     onClearSandboxTemp: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -140,14 +142,20 @@ fun DashboardScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Galii Air Driw",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = glass.textPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        GlassBadge(
+                            text = "PRO",
+                            accent = glass.accentCyan
+                        )
+                    }
                     Text(
-                        text = "AirDrive Lite",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = glass.textPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = if (altLimitsActive) "Turtle Mode • Alt Speed Caps" else "Full Speed • Cloud Engine Active",
+                        text = if (altLimitsActive) "Turtle Mode • Alt Speed Caps" else "Solar Engine • Smart Cloud Vault",
                         color = if (altLimitsActive) glass.accentAmber else glass.textSecondary,
                         fontSize = 12.sp
                     )
@@ -332,13 +340,19 @@ fun DashboardScreen(
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     val freeNote = if (freeInternalBytes > 0L) " • ${formatBytes(freeInternalBytes)} free" else ""
+                    val configuredBytes = sandboxStorageSnapshot?.configuredLimitBytes ?: sandboxCapBytes
+                    val storageSubtitle = if (sandboxStorageSnapshot != null && sandboxStorageSnapshot.cappedByPhysicalStorage) {
+                        "of ${formatBytes(configuredBytes)} (safe: ${formatBytes(sandboxStorageSnapshot.effectiveLimitBytes)})"
+                    } else {
+                        "of ${formatBytes(configuredBytes)}$freeNote"
+                    }
                     HeroMetricCard(
                         title = "Local Storage",
                         value = formatBytes(sandboxUsedBytes),
-                        subtitle = "of $sandboxCapGb GB$freeNote",
+                        subtitle = storageSubtitle,
                         icon = Icons.Outlined.Storage,
                         accent = glass.accentEmerald,
-                        progress = localProgress,
+                        progress = sandboxStorageSnapshot?.utilizationRatio ?: localProgress,
                         progressStart = glass.accentEmerald,
                         progressEnd = glass.accentCyan,
                         onClick = onGoToDrives,
@@ -368,6 +382,8 @@ fun DashboardScreen(
                     configuredMode = sandboxLimitMode,
                     configuredManualLimitMb = sandboxManualLimitMb,
                     onApply = onApplySandboxStoragePolicy,
+                    configuredSafeHeadroomMb = configuredSafeHeadroomMb,
+                    onApplySafeHeadroomMb = onApplySafeHeadroomMb,
                     onClearSandboxTemp = onClearSandboxTemp,
                     tagPrefix = "dashboard_sandbox_ctrl"
                 )
