@@ -1,0 +1,8 @@
+{
+  "name": "Remix jj uploader",
+  "description": "Mount WebDAV, FTP, HTTP, Android SAF folders, and local drives as unified disks with in-place editing, live transfer queue, offline cache, and system Files integration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

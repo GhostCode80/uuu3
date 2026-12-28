@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <files-path name="mounts" path="mounts/" />
+    <cache-path name="drive_cache" path="drive_cache/" />
+    <cache-path name="shared" path="shared/" />
+</paths>
