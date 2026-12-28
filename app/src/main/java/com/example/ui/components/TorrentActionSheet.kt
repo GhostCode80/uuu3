@@ -80,15 +80,7 @@ import com.example.data.TorrentEntity
 import com.example.data.TorrentFileEntity
 import com.example.data.TorrentState
 import com.example.ui.components.formatBytes
-import com.example.ui.theme.GlassAmber
-import com.example.ui.theme.GlassCyan
-import com.example.ui.theme.GlassEmerald
-import com.example.ui.theme.GlassMagenta
-import com.example.ui.theme.GlassRose
-import com.example.ui.theme.GlassTextPrimary
-import com.example.ui.theme.GlassTextSecondary
-import com.example.ui.theme.GlassTintElevated
-import com.example.ui.theme.GlassViolet
+import com.example.ui.theme.LocalLiquidGlassPalette
 import java.util.Locale
 
 val TORRENT_CATEGORY_PRESETS = listOf("EXTREME", "FUN", "HARD", "LIGHT", "PLOT", "HMV")
@@ -121,14 +113,15 @@ fun TorrentActionSheet(
     onCopyMagnet: () -> Unit,
     onExportTorrent: () -> Unit
 ) {
+    val glass = LocalLiquidGlassPalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var copyExpanded by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = GlassTintElevated,
-        contentColor = GlassTextPrimary,
+        containerColor = glass.surfaceElevated,
+        contentColor = glass.textPrimary,
         dragHandle = {
             Spacer(
                 modifier = Modifier
@@ -136,7 +129,7 @@ fun TorrentActionSheet(
                     .width(40.dp)
                     .height(4.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(Color.White.copy(alpha = 0.25f))
+                    .background(glass.textSecondary.copy(alpha = 0.35f))
             )
         }
     ) {
@@ -150,7 +143,7 @@ fun TorrentActionSheet(
         ) {
             Text(
                 text = torrent.name,
-                color = GlassTextPrimary,
+                color = glass.textPrimary,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 2,
@@ -164,7 +157,7 @@ fun TorrentActionSheet(
                     if (torrent.category.isNotBlank()) append(" • #${torrent.category}")
                     if (torrent.forceStarted) append(" • Force Started")
                 },
-                color = GlassTextSecondary,
+                color = glass.textSecondary,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
             )
@@ -180,21 +173,21 @@ fun TorrentActionSheet(
                 QuickPillButton(
                     label = if (isPaused) "Start" else "Stop",
                     icon = if (isPaused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
-                    accent = if (isPaused) GlassEmerald else GlassAmber,
+                    accent = if (isPaused) glass.accentEmerald else glass.accentAmber,
                     onClick = { onDismiss(); if (isPaused) onStart() else onStop() },
                     modifier = Modifier.weight(1f).testTag("action_start_stop")
                 )
                 QuickPillButton(
                     label = "Force Start",
                     icon = Icons.Outlined.Bolt,
-                    accent = GlassCyan,
+                    accent = glass.accentCyan,
                     onClick = { onDismiss(); onForceStart() },
                     modifier = Modifier.weight(1f).testTag("action_force_start")
                 )
                 QuickPillButton(
                     label = "Remove",
                     icon = Icons.Outlined.Delete,
-                    accent = GlassRose,
+                    accent = glass.accentRose,
                     onClick = { onDismiss(); onRemoveRequest() },
                     modifier = Modifier.weight(1f).testTag("action_remove")
                 )
@@ -202,36 +195,36 @@ fun TorrentActionSheet(
 
             // 2. File & Folder Management
             SheetSection("File & Folder Management")
-            SheetRow("Set location…", Icons.Outlined.DriveFileMove, GlassCyan) { onDismiss(); onSetLocationRequest() }
-            SheetRow("Rename…", Icons.Outlined.Edit, GlassCyan) { onDismiss(); onRenameRequest() }
-            SheetRow("Manage content…", Icons.Outlined.ViewList, GlassViolet) { onDismiss(); onManageContent() }
-            SheetRow("Open destination folder", Icons.Outlined.FolderOpen, GlassEmerald) { onDismiss(); onOpenDestinationFolder() }
+            SheetRow("Set location…", Icons.Outlined.DriveFileMove, glass.accentCyan) { onDismiss(); onSetLocationRequest() }
+            SheetRow("Rename…", Icons.Outlined.Edit, glass.accentCyan) { onDismiss(); onRenameRequest() }
+            SheetRow("Manage content…", Icons.Outlined.ViewList, glass.accentViolet) { onDismiss(); onManageContent() }
+            SheetRow("Open destination folder", Icons.Outlined.FolderOpen, glass.accentEmerald) { onDismiss(); onOpenDestinationFolder() }
 
             // 3. Trackers, Organization & Options
             SheetSection("Trackers, Organization & Options")
-            SheetRow("Edit trackers…", Icons.Outlined.Link, GlassCyan) { onDismiss(); onEditTrackersRequest() }
+            SheetRow("Edit trackers…", Icons.Outlined.Link, glass.accentCyan) { onDismiss(); onEditTrackersRequest() }
             SheetRow(
                 label = if (torrent.category.isNotBlank()) "Category & Tags (${torrent.category})" else "Category & Tags",
                 icon = Icons.Outlined.Category,
-                accent = GlassMagenta
+                accent = glass.accentMagenta
             ) { onDismiss(); onCategoryTagsRequest() }
             SheetToggleRow(
                 label = "Automatic Torrent Management",
                 subtitle = if (torrent.category.isNotBlank()) "/Torrents/${torrent.category}/" else "Organize by category",
                 icon = Icons.Outlined.Category,
-                accent = GlassViolet,
+                accent = glass.accentViolet,
                 checked = torrent.autoManage,
                 onCheckedChange = { onToggleAutoManage(it) }
             )
-            SheetRow("Torrent options… (speed & ratio)", Icons.Outlined.Speed, GlassAmber) { onDismiss(); onTorrentOptionsRequest() }
+            SheetRow("Torrent options… (speed & ratio)", Icons.Outlined.Speed, glass.accentAmber) { onDismiss(); onTorrentOptionsRequest() }
 
             // 4. Streaming & Pieces
             SheetSection("Streaming & Pieces")
-            SheetRow("Preview file…", Icons.Outlined.PlayCircleOutline, GlassEmerald) { onDismiss(); onPreviewFileRequest() }
+            SheetRow("Preview file…", Icons.Outlined.PlayCircleOutline, glass.accentEmerald) { onDismiss(); onPreviewFileRequest() }
             SheetToggleRow(
                 label = "Download in sequential order",
                 icon = Icons.Outlined.FormatListNumbered,
-                accent = GlassCyan,
+                accent = glass.accentCyan,
                 checked = torrent.sequential,
                 onCheckedChange = { onToggleSequential(it) }
             )
@@ -239,32 +232,32 @@ fun TorrentActionSheet(
                 label = "Download first and last pieces first",
                 subtitle = "Prioritize first & last 5% for instant preview",
                 icon = Icons.Outlined.VerticalAlignCenter,
-                accent = GlassMagenta,
+                accent = glass.accentMagenta,
                 checked = torrent.firstLastPiecesFirst,
                 onCheckedChange = { onToggleFirstLastPieces(it) }
             )
 
             // 5. Maintenance & Sharing
             SheetSection("Maintenance & Sharing")
-            SheetRow("Verify & Sync Files", Icons.Outlined.Sync, GlassEmerald) { onDismiss(); onVerifyAndSync() }
-            SheetRow("Force recheck", Icons.Outlined.Refresh, GlassCyan) { onDismiss(); onForceRecheck() }
-            SheetRow("Force reannounce (trackers + DHT)", Icons.Outlined.RocketLaunch, GlassEmerald) { onDismiss(); onForceReannounce() }
+            SheetRow("Verify & Sync Files", Icons.Outlined.Sync, glass.accentEmerald) { onDismiss(); onVerifyAndSync() }
+            SheetRow("Force recheck", Icons.Outlined.Refresh, glass.accentCyan) { onDismiss(); onForceRecheck() }
+            SheetRow("Force reannounce (trackers + DHT)", Icons.Outlined.RocketLaunch, glass.accentEmerald) { onDismiss(); onForceReannounce() }
             SheetRow(
                 label = if (copyExpanded) "Copy (hide options)" else "Copy ▸",
                 icon = Icons.Outlined.ContentCopy,
-                accent = GlassViolet
+                accent = glass.accentViolet
             ) { copyExpanded = !copyExpanded }
             if (copyExpanded) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(start = 12.dp, bottom = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    QuickPillButton("Name", Icons.Outlined.ContentCopy, GlassCyan, { onDismiss(); onCopyName() }, Modifier.weight(1f))
-                    QuickPillButton("Hash v1", Icons.Outlined.ContentCopy, GlassViolet, { onDismiss(); onCopyInfoHash() }, Modifier.weight(1f))
-                    QuickPillButton("Magnet", Icons.Outlined.Link, GlassMagenta, { onDismiss(); onCopyMagnet() }, Modifier.weight(1f))
+                    QuickPillButton("Name", Icons.Outlined.ContentCopy, glass.accentCyan, { onDismiss(); onCopyName() }, Modifier.weight(1f))
+                    QuickPillButton("Hash v1", Icons.Outlined.ContentCopy, glass.accentViolet, { onDismiss(); onCopyInfoHash() }, Modifier.weight(1f))
+                    QuickPillButton("Magnet", Icons.Outlined.Link, glass.accentMagenta, { onDismiss(); onCopyMagnet() }, Modifier.weight(1f))
                 }
             }
-            SheetRow("Export .torrent…", Icons.Outlined.FileDownload, GlassAmber) { onDismiss(); onExportTorrent() }
+            SheetRow("Export .torrent…", Icons.Outlined.FileDownload, glass.accentAmber) { onDismiss(); onExportTorrent() }
 
             Spacer(Modifier.height(14.dp))
         }
@@ -273,10 +266,11 @@ fun TorrentActionSheet(
 
 @Composable
 private fun SheetSection(title: String) {
-    HorizontalDivider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(vertical = 6.dp))
+    val glass = LocalLiquidGlassPalette.current
+    HorizontalDivider(color = glass.borderBottom, modifier = Modifier.padding(vertical = 6.dp))
     Text(
         text = title.uppercase(Locale.US),
-        color = GlassTextSecondary,
+        color = glass.textSecondary,
         fontSize = 10.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = 0.9.sp,
@@ -292,12 +286,13 @@ private fun QuickPillButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val glass = LocalLiquidGlassPalette.current
     val shape = RoundedCornerShape(14.dp)
     Column(
         modifier = modifier
             .minimumInteractiveComponentSize()
             .clip(shape)
-            .background(accent.copy(alpha = 0.14f), shape)
+            .background(accent.copy(alpha = if (glass.isDark) 0.14f else 0.10f), shape)
             .border(0.8.dp, accent.copy(alpha = 0.42f), shape)
             .clickable(onClick = onClick)
             .padding(vertical = 10.dp, horizontal = 6.dp),
@@ -306,7 +301,7 @@ private fun QuickPillButton(
     ) {
         Icon(icon, contentDescription = label, tint = accent, modifier = Modifier.size(19.dp))
         Spacer(Modifier.height(3.dp))
-        Text(label, color = GlassTextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, color = glass.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -317,6 +312,7 @@ private fun SheetRow(
     accent: Color,
     onClick: () -> Unit
 ) {
+    val glass = LocalLiquidGlassPalette.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -328,7 +324,7 @@ private fun SheetRow(
     ) {
         Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(14.dp))
-        Text(label, color = GlassTextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        Text(label, color = glass.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
     }
 }
 
@@ -341,6 +337,7 @@ private fun SheetToggleRow(
     subtitle: String? = null,
     onCheckedChange: (Boolean) -> Unit
 ) {
+    val glass = LocalLiquidGlassPalette.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -353,9 +350,9 @@ private fun SheetToggleRow(
         Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(label, color = GlassTextPrimary, fontSize = 14.sp)
+            Text(label, color = glass.textPrimary, fontSize = 14.sp)
             if (!subtitle.isNullOrBlank()) {
-                Text(subtitle, color = GlassTextSecondary, fontSize = 11.sp)
+                Text(subtitle, color = glass.textSecondary, fontSize = 11.sp)
             }
         }
         Switch(
@@ -367,14 +364,16 @@ private fun SheetToggleRow(
 }
 
 @Composable
-private fun dialogTextColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = GlassCyan,
-    unfocusedBorderColor = Color.White.copy(alpha = 0.16f),
-    focusedTextColor = GlassTextPrimary,
-    unfocusedTextColor = GlassTextPrimary,
-    focusedLabelColor = GlassCyan,
-    unfocusedLabelColor = GlassTextSecondary
-)
+private fun dialogTextColors() = LocalLiquidGlassPalette.current.let { glass ->
+    OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = glass.accentCyan,
+        unfocusedBorderColor = glass.borderMid,
+        focusedTextColor = glass.textPrimary,
+        unfocusedTextColor = glass.textPrimary,
+        focusedLabelColor = glass.accentCyan,
+        unfocusedLabelColor = glass.textSecondary
+    )
+}
 
 @Composable
 fun RemoveTorrentDialog(
@@ -382,18 +381,19 @@ fun RemoveTorrentDialog(
     onConfirm: (deleteLocalFiles: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val glass = LocalLiquidGlassPalette.current
     var deleteLocal by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = GlassTintElevated,
-        titleContentColor = GlassTextPrimary,
-        textContentColor = GlassTextSecondary,
+        containerColor = glass.surfaceElevated,
+        titleContentColor = glass.textPrimary,
+        textContentColor = glass.textSecondary,
         title = { Text("Remove Torrent?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     "Remove \"${torrent.name}\" from the download queue? Cloud files on TeraBox are never deleted.",
-                    color = GlassTextSecondary,
+                    color = glass.textSecondary,
                     fontSize = 13.sp
                 )
                 Row(
@@ -406,23 +406,23 @@ fun RemoveTorrentDialog(
                     Checkbox(
                         checked = deleteLocal,
                         onCheckedChange = { deleteLocal = it },
-                        colors = CheckboxDefaults.colors(checkedColor = GlassRose)
+                        colors = CheckboxDefaults.colors(checkedColor = glass.accentRose)
                     )
-                    Text("Also delete local files from device storage", color = GlassTextPrimary, fontSize = 13.sp)
+                    Text("Also delete local files from device storage", color = glass.textPrimary, fontSize = 13.sp)
                 }
             }
         },
         confirmButton = {
             Button(
                 onClick = { onConfirm(deleteLocal); onDismiss() },
-                colors = ButtonDefaults.buttonColors(containerColor = GlassRose, contentColor = Color.White),
+                colors = ButtonDefaults.buttonColors(containerColor = glass.accentRose, contentColor = Color.White),
                 shape = RoundedCornerShape(50)
             ) {
                 Text("Remove")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = GlassTextSecondary) }
+            TextButton(onClick = onDismiss) { Text("Cancel", color = glass.textSecondary) }
         }
     )
 }
@@ -433,15 +433,16 @@ fun SetLocationDialog(
     onConfirm: (newPath: String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val glass = LocalLiquidGlassPalette.current
     var path by remember { mutableStateOf(torrent.saveDir.ifBlank { "/Torrents" }) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = GlassTintElevated,
-        titleContentColor = GlassTextPrimary,
+        containerColor = glass.surfaceElevated,
+        titleContentColor = glass.textPrimary,
         title = { Text("Set Storage Location") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Moves torrent files via libtorrent4j moveStorage():", color = GlassTextSecondary, fontSize = 12.sp)
+                Text("Moves torrent files via libtorrent4j moveStorage():", color = glass.textSecondary, fontSize = 12.sp)
                 OutlinedTextField(
                     value = path,
                     onValueChange = { path = it },
@@ -456,12 +457,12 @@ fun SetLocationDialog(
         confirmButton = {
             Button(
                 onClick = { onConfirm(path.trim()); onDismiss() },
-                colors = ButtonDefaults.buttonColors(containerColor = GlassCyan, contentColor = Color(0xFF04131E)),
+                colors = ButtonDefaults.buttonColors(containerColor = glass.accentCyan, contentColor = glass.onAccent),
                 shape = RoundedCornerShape(50)
             ) { Text("Move") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = GlassTextSecondary) }
+            TextButton(onClick = onDismiss) { Text("Cancel", color = glass.textSecondary) }
         }
     )
 }
@@ -472,11 +473,12 @@ fun RenameTorrentDialog(
     onConfirm: (newName: String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val glass = LocalLiquidGlassPalette.current
     var name by remember { mutableStateOf(torrent.name) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = GlassTintElevated,
-        titleContentColor = GlassTextPrimary,
+        containerColor = glass.surfaceElevated,
+        titleContentColor = glass.textPrimary,
         title = { Text("Rename Torrent") },
         text = {
             OutlinedTextField(
@@ -492,12 +494,12 @@ fun RenameTorrentDialog(
         confirmButton = {
             Button(
                 onClick = { if (name.trim().isNotEmpty()) onConfirm(name.trim()); onDismiss() },
-                colors = ButtonDefaults.buttonColors(containerColor = GlassCyan, contentColor = Color(0xFF04131E)),
+                colors = ButtonDefaults.buttonColors(containerColor = glass.accentCyan, contentColor = glass.onAccent),
                 shape = RoundedCornerShape(50)
             ) { Text("Rename") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = GlassTextSecondary) }
+            TextButton(onClick = onDismiss) { Text("Cancel", color = glass.textSecondary) }
         }
     )
 }
@@ -509,15 +511,16 @@ fun EditTrackersDialog(
     onConfirm: (trackersText: String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val glass = LocalLiquidGlassPalette.current
     var text by remember { mutableStateOf(initialTrackers.joinToString("\n")) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = GlassTintElevated,
-        titleContentColor = GlassTextPrimary,
+        containerColor = glass.surfaceElevated,
+        titleContentColor = glass.textPrimary,
         title = { Text("Edit Trackers") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("One tracker URL per line (blank lines separate tiers):", color = GlassTextSecondary, fontSize = 12.sp)
+                Text("One tracker URL per line (blank lines separate tiers):", color = glass.textSecondary, fontSize = 12.sp)
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
@@ -533,12 +536,12 @@ fun EditTrackersDialog(
         confirmButton = {
             Button(
                 onClick = { onConfirm(text); onDismiss() },
-                colors = ButtonDefaults.buttonColors(containerColor = GlassCyan, contentColor = Color(0xFF04131E)),
+                colors = ButtonDefaults.buttonColors(containerColor = glass.accentCyan, contentColor = glass.onAccent),
                 shape = RoundedCornerShape(50)
             ) { Text("Replace Trackers") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = GlassTextSecondary) }
+            TextButton(onClick = onDismiss) { Text("Cancel", color = glass.textSecondary) }
         }
     )
 }
@@ -549,18 +552,19 @@ fun CategoryTagsDialog(
     onConfirm: (category: String, tags: String, autoManage: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val glass = LocalLiquidGlassPalette.current
     var category by remember { mutableStateOf(torrent.category) }
     var tags by remember { mutableStateOf(torrent.tags) }
     var autoManage by remember { mutableStateOf(torrent.autoManage) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = GlassTintElevated,
-        titleContentColor = GlassTextPrimary,
+        containerColor = glass.surfaceElevated,
+        titleContentColor = glass.textPrimary,
         title = { Text("Category & Tags") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Quick presets:", color = GlassTextSecondary, fontSize = 12.sp)
+                Text("Quick presets:", color = glass.textSecondary, fontSize = 12.sp)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -571,8 +575,8 @@ fun CategoryTagsDialog(
                             onClick = { category = if (category.equals(preset, true)) "" else preset },
                             label = { Text(preset, fontSize = 11.sp) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = GlassMagenta.copy(alpha = 0.28f),
-                                selectedLabelColor = GlassTextPrimary
+                                selectedContainerColor = glass.accentMagenta.copy(alpha = 0.24f),
+                                selectedLabelColor = glass.textPrimary
                             ),
                             modifier = Modifier.minimumInteractiveComponentSize()
                         )
@@ -605,10 +609,10 @@ fun CategoryTagsDialog(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Automatic Torrent Management", color = GlassTextPrimary, fontSize = 13.sp)
+                        Text("Automatic Torrent Management", color = glass.textPrimary, fontSize = 13.sp)
                         Text(
                             if (category.isNotBlank()) "Path: /Torrents/$category/" else "Uses /Torrents/",
-                            color = GlassTextSecondary,
+                            color = glass.textSecondary,
                             fontSize = 11.sp
                         )
                     }
@@ -619,12 +623,12 @@ fun CategoryTagsDialog(
         confirmButton = {
             Button(
                 onClick = { onConfirm(category.trim(), tags.trim(), autoManage); onDismiss() },
-                colors = ButtonDefaults.buttonColors(containerColor = GlassMagenta, contentColor = Color.White),
+                colors = ButtonDefaults.buttonColors(containerColor = glass.accentMagenta, contentColor = Color.White),
                 shape = RoundedCornerShape(50)
             ) { Text("Save") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = GlassTextSecondary) }
+            TextButton(onClick = onDismiss) { Text("Cancel", color = glass.textSecondary) }
         }
     )
 }
@@ -635,18 +639,19 @@ fun TorrentOptionsDialog(
     onConfirm: (dlLimitKbps: Int, ulLimitKbps: Int, shareRatioLimit: Float) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val glass = LocalLiquidGlassPalette.current
     var dl by remember { mutableStateOf(torrent.maxDlLimitKbps.toString()) }
     var ul by remember { mutableStateOf(torrent.maxUlLimitKbps.toString()) }
     var ratio by remember { mutableStateOf(if (torrent.shareRatioLimit > 0f) torrent.shareRatioLimit.toString() else "0") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = GlassTintElevated,
-        titleContentColor = GlassTextPrimary,
+        containerColor = glass.surfaceElevated,
+        titleContentColor = glass.textPrimary,
         title = { Text("Torrent Options") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Per-torrent caps (0 = use global limit / no ratio cap):", color = GlassTextSecondary, fontSize = 12.sp)
+                Text("Per-torrent caps (0 = use global limit / no ratio cap):", color = glass.textSecondary, fontSize = 12.sp)
                 OutlinedTextField(
                     value = dl,
                     onValueChange = { dl = it.filter(Char::isDigit) },
@@ -689,12 +694,12 @@ fun TorrentOptionsDialog(
                     )
                     onDismiss()
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = GlassAmber, contentColor = Color(0xFF1F1600)),
+                colors = ButtonDefaults.buttonColors(containerColor = glass.accentAmber, contentColor = Color(0xFF1F1600)),
                 shape = RoundedCornerShape(50)
             ) { Text("Apply", fontWeight = FontWeight.SemiBold) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = GlassTextSecondary) }
+            TextButton(onClick = onDismiss) { Text("Cancel", color = glass.textSecondary) }
         }
     )
 }
@@ -705,10 +710,11 @@ fun PreviewFilesPickerDialog(
     onPick: (TorrentFileEntity) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val glass = LocalLiquidGlassPalette.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = GlassTintElevated,
-        titleContentColor = GlassTextPrimary,
+        containerColor = glass.surfaceElevated,
+        titleContentColor = glass.textPrimary,
         title = { Text("Preview File") },
         text = {
             Column(
@@ -719,7 +725,7 @@ fun PreviewFilesPickerDialog(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (files.isEmpty()) {
-                    Text("No files indexed yet for this torrent.", color = GlassTextSecondary, fontSize = 13.sp)
+                    Text("No files indexed yet for this torrent.", color = glass.textSecondary, fontSize = 13.sp)
                 } else {
                     files.forEach { file ->
                         Row(
@@ -727,18 +733,18 @@ fun PreviewFilesPickerDialog(
                                 .fillMaxWidth()
                                 .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White.copy(alpha = 0.05f))
+                                .background(glass.subtleFill)
                                 .clickable { onPick(file); onDismiss() }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Outlined.PlayCircleOutline, contentDescription = null, tint = GlassEmerald, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Outlined.PlayCircleOutline, contentDescription = null, tint = glass.accentEmerald, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(file.fileName, color = GlassTextPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(file.fileName, color = glass.textPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
                                     "${(file.progress * 100).toInt()}% • ${formatBytes(file.sizeBytes)}",
-                                    color = GlassTextSecondary,
+                                    color = glass.textSecondary,
                                     fontSize = 11.sp
                                 )
                             }
@@ -748,7 +754,7 @@ fun PreviewFilesPickerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close", color = GlassCyan) }
+            TextButton(onClick = onDismiss) { Text("Close", color = glass.accentCyan) }
         }
     )
 }

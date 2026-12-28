@@ -440,6 +440,6 @@ fun FullDownloadLogDialog(
 fun copySpeedLogToClipboard(context: Context) {
     val text = DownloadSpeedLogger.formatForExport()
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    cm.setPrimaryClip(ClipData.newPlainText("UK Uploader 2 Speed Log", text))
+    cm.setPrimaryClip(ClipData.newPlainText("AirDrive Lite Speed Log", text))
     Toast.makeText(context, "Download speed log copied", Toast.LENGTH_SHORT).show()
 }

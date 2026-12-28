@@ -1,6 +1,6 @@
 <resources>
-    <string name="app_name">UK Uploader 2</string>
-    <string name="provider_label">UK Uploader 2 Drives</string>
+    <string name="app_name">AirDrive Lite</string>
+    <string name="provider_label">AirDrive Lite Drives</string>
     <string name="nav_drives">Drives</string>
     <string name="nav_explorer">Explorer</string>
     <string name="nav_transfers">Transfers</string>

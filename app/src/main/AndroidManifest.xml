@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -70,6 +71,12 @@
             android:name=".torrent.TorrentCloudService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- Required by Android 14+ when WorkManager workers (e.g. AutoUploadWorker) call setForeground with dataSync -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
 
         <!-- Auto-Start Engine & PC Remote Control on Phone Reboot / Quick Boot -->
         <receiver

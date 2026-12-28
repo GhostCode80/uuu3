@@ -21,6 +21,7 @@ class PreferencesRepository(private val context: Context) {
         val DEFAULT_READ_ONLY = booleanPreferencesKey("default_read_only")
         val AUTO_MOUNT_STARTUP = booleanPreferencesKey("auto_mount_startup")
         val GLOBAL_CACHE_LIMIT_MB = intPreferencesKey("global_cache_limit_mb")
+        val SANDBOX_LIMIT_MODE = stringPreferencesKey("sandbox_limit_mode")
         val TORRENT_SANDBOX_CAP_GB = intPreferencesKey("torrent_sandbox_cap_gb")
         val TORRENT_SANDBOX_CAP_MB = intPreferencesKey("torrent_sandbox_cap_mb")
         val SRTF_WINDOW_SIZE = intPreferencesKey("srtf_window_size")
@@ -54,6 +55,12 @@ class PreferencesRepository(private val context: Context) {
         val TRAD_DL_LIMIT_KBPS = intPreferencesKey("trad_dl_limit_kbps")
         val TRAD_UL_LIMIT_KBPS = intPreferencesKey("trad_ul_limit_kbps")
         val TRAD_MAX_SIMULTANEOUS_FILES = intPreferencesKey("trad_max_simultaneous_files")
+        val TRAD_ADAPTIVE_BUFFER_ENABLED = booleanPreferencesKey("trad_adaptive_buffer_enabled")
+        val TRAD_ADAPTIVE_LOW_PCT = intPreferencesKey("trad_adaptive_low_pct")
+        val TRAD_ADAPTIVE_HIGH_PCT = intPreferencesKey("trad_adaptive_high_pct")
+        val TRAD_ADAPTIVE_LOW_LIMIT = intPreferencesKey("trad_adaptive_low_limit")
+        val TRAD_ADAPTIVE_MID_LIMIT = intPreferencesKey("trad_adaptive_mid_limit")
+        val TRAD_ADAPTIVE_HIGH_LIMIT = intPreferencesKey("trad_adaptive_high_limit")
         val TRAD_PIECE_SELECTION = stringPreferencesKey("trad_piece_selection")
         val TRAD_SEEDING_BEHAVIOR = stringPreferencesKey("trad_seeding_behavior")
         val TRAD_SEED_RATIO_LIMIT = stringPreferencesKey("trad_seed_ratio_limit")
@@ -108,6 +115,7 @@ class PreferencesRepository(private val context: Context) {
             defaultReadOnly = prefs[Keys.DEFAULT_READ_ONLY] ?: false,
             autoMountOnStartup = prefs[Keys.AUTO_MOUNT_STARTUP] ?: true,
             globalCacheLimitMb = prefs[Keys.GLOBAL_CACHE_LIMIT_MB] ?: 512,
+            sandboxLimitMode = prefs[Keys.SANDBOX_LIMIT_MODE] ?: "AUTOMATIC",
             torrentSandboxCapGb = (prefs[Keys.TORRENT_SANDBOX_CAP_MB]?.let { it / 1024 } ?: prefs[Keys.TORRENT_SANDBOX_CAP_GB] ?: 6),
             torrentSandboxCapMb = prefs[Keys.TORRENT_SANDBOX_CAP_MB] ?: 6656,
             srtfWindowSize = prefs[Keys.SRTF_WINDOW_SIZE] ?: 4,
@@ -124,6 +132,15 @@ class PreferencesRepository(private val context: Context) {
             traditionalDownloadLimitKbps = (prefs[Keys.TRAD_DL_LIMIT_KBPS] ?: 0).coerceAtLeast(0),
             traditionalUploadLimitKbps = (prefs[Keys.TRAD_UL_LIMIT_KBPS] ?: 0).coerceAtLeast(0),
             traditionalMaxSimultaneousFiles = (prefs[Keys.TRAD_MAX_SIMULTANEOUS_FILES] ?: 0).coerceIn(0, 100),
+            traditionalAdaptiveBufferEnabled = prefs[Keys.TRAD_ADAPTIVE_BUFFER_ENABLED] ?: true,
+            traditionalAdaptiveLowThresholdPct = (prefs[Keys.TRAD_ADAPTIVE_LOW_PCT] ?: 60).coerceIn(10, 90),
+            traditionalAdaptiveHighThresholdPct = (prefs[Keys.TRAD_ADAPTIVE_HIGH_PCT] ?: 80).coerceIn(
+                ((prefs[Keys.TRAD_ADAPTIVE_LOW_PCT] ?: 60).coerceIn(10, 90) + 5).coerceAtMost(99),
+                99
+            ),
+            traditionalAdaptiveLowLimit = (prefs[Keys.TRAD_ADAPTIVE_LOW_LIMIT] ?: 6).coerceIn(1, 50),
+            traditionalAdaptiveMidLimit = (prefs[Keys.TRAD_ADAPTIVE_MID_LIMIT] ?: 2).coerceIn(1, 50),
+            traditionalAdaptiveHighLimit = (prefs[Keys.TRAD_ADAPTIVE_HIGH_LIMIT] ?: 1).coerceIn(1, 50),
             traditionalPieceSelection = prefs[Keys.TRAD_PIECE_SELECTION] ?: "RAREST_FIRST",
             traditionalSeedingBehavior = prefs[Keys.TRAD_SEEDING_BEHAVIOR] ?: "STOP_AFTER_COMPLETE",
             traditionalSeedRatioLimit = (prefs[Keys.TRAD_SEED_RATIO_LIMIT]?.toFloatOrNull() ?: 1.0f).coerceIn(0f, 100f),
@@ -225,6 +242,26 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setSandboxLimitMode(mode: String) {
+        val normalized = com.example.torrent.SandboxLimitMode.fromStored(mode).name
+        context.airMountPrefs.edit {
+            it[Keys.SANDBOX_LIMIT_MODE] = normalized
+        }
+    }
+
+    suspend fun applySandboxStoragePolicy(mode: String, manualLimitMb: Int) {
+        val normalized = com.example.torrent.SandboxLimitMode.fromStored(mode).name
+        val clamped = manualLimitMb.coerceIn(
+            com.example.torrent.SandboxStoragePolicy.MIN_MANUAL_LIMIT_MB,
+            com.example.torrent.SandboxStoragePolicy.MAX_MANUAL_LIMIT_MB
+        )
+        context.airMountPrefs.edit {
+            it[Keys.SANDBOX_LIMIT_MODE] = normalized
+            it[Keys.TORRENT_SANDBOX_CAP_MB] = clamped
+            it[Keys.TORRENT_SANDBOX_CAP_GB] = (clamped / 1024).coerceAtLeast(1)
+        }
+    }
+
     suspend fun setSrtfWindowSize(size: Int) {
         context.airMountPrefs.edit { it[Keys.SRTF_WINDOW_SIZE] = size.coerceIn(1, 16) }
     }
@@ -311,8 +348,16 @@ class PreferencesRepository(private val context: Context) {
         maxSimultaneousFiles: Int,
         pieceSelection: String,
         seedingBehavior: String,
-        seedRatioLimit: Float
+        seedRatioLimit: Float,
+        adaptiveBufferEnabled: Boolean = true,
+        adaptiveLowThresholdPct: Int = 60,
+        adaptiveHighThresholdPct: Int = 80,
+        adaptiveLowLimit: Int = 6,
+        adaptiveMidLimit: Int = 2,
+        adaptiveHighLimit: Int = 1
     ) {
+        val safeLowPct = adaptiveLowThresholdPct.coerceIn(10, 90)
+        val safeHighPct = adaptiveHighThresholdPct.coerceIn((safeLowPct + 5).coerceAtMost(99), 99)
         context.airMountPrefs.edit {
             it[Keys.TRAD_MAX_ACTIVE_TORRENTS] = maxActiveTorrents.coerceIn(1, 20)
             it[Keys.TRAD_MAX_ACTIVE_DOWNLOADS] = maxActiveDownloads.coerceIn(1, 20)
@@ -321,6 +366,12 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.TRAD_DL_LIMIT_KBPS] = downloadLimitKbps.coerceAtLeast(0)
             it[Keys.TRAD_UL_LIMIT_KBPS] = uploadLimitKbps.coerceAtLeast(0)
             it[Keys.TRAD_MAX_SIMULTANEOUS_FILES] = maxSimultaneousFiles.coerceIn(0, 100)
+            it[Keys.TRAD_ADAPTIVE_BUFFER_ENABLED] = adaptiveBufferEnabled
+            it[Keys.TRAD_ADAPTIVE_LOW_PCT] = safeLowPct
+            it[Keys.TRAD_ADAPTIVE_HIGH_PCT] = safeHighPct
+            it[Keys.TRAD_ADAPTIVE_LOW_LIMIT] = adaptiveLowLimit.coerceIn(1, 50)
+            it[Keys.TRAD_ADAPTIVE_MID_LIMIT] = adaptiveMidLimit.coerceIn(1, 50)
+            it[Keys.TRAD_ADAPTIVE_HIGH_LIMIT] = adaptiveHighLimit.coerceIn(1, 50)
             it[Keys.TRAD_PIECE_SELECTION] = pieceSelection
             it[Keys.TRAD_SEEDING_BEHAVIOR] = seedingBehavior
             it[Keys.TRAD_SEED_RATIO_LIMIT] = seedRatioLimit.coerceIn(0f, 100f).toString()

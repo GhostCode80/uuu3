@@ -81,14 +81,7 @@ import com.example.ui.components.AmbientMeshBackground
 import com.example.ui.components.GlassBadge
 import com.example.ui.components.GlassIconSquircle
 import com.example.ui.components.LiquidGlassCard
-import com.example.ui.theme.GlassAmber
-import com.example.ui.theme.GlassCyan
-import com.example.ui.theme.GlassEmerald
-import com.example.ui.theme.GlassMagenta
-import com.example.ui.theme.GlassRose
-import com.example.ui.theme.GlassTextPrimary
-import com.example.ui.theme.GlassTextSecondary
-import com.example.ui.theme.GlassViolet
+import com.example.ui.theme.LocalLiquidGlassPalette
 import java.util.Locale
 
 private enum class LogFilterPill(val label: String) {
@@ -131,6 +124,7 @@ fun BlackBoxLogScreen(
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
+    val glass = LocalLiquidGlassPalette.current
 
     var selectedPill by remember { mutableStateOf(LogFilterPill.ALL) }
     var severityFilter by remember { mutableStateOf(SeverityFilter.ALL) }
@@ -216,13 +210,13 @@ fun BlackBoxLogScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            tint = GlassTextPrimary
+                            tint = glass.textPrimary
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Event Log & Diagnostics",
-                            color = GlassTextPrimary,
+                            color = glass.textPrimary,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -230,7 +224,7 @@ fun BlackBoxLogScreen(
                         )
                         Text(
                             text = "Black-Box Disk Log • $usedMb",
-                            color = GlassTextSecondary,
+                            color = glass.textSecondary,
                             fontSize = 11.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -243,7 +237,7 @@ fun BlackBoxLogScreen(
                         Icon(
                             imageVector = Icons.Filled.DeleteSweep,
                             contentDescription = "Clear logs",
-                            tint = GlassRose
+                            tint = glass.accentRose
                         )
                     }
                     IconButton(
@@ -253,7 +247,7 @@ fun BlackBoxLogScreen(
                         Icon(
                             imageVector = Icons.Filled.Share,
                             contentDescription = "Export full diagnostic report",
-                            tint = GlassCyan
+                            tint = glass.accentCyan
                         )
                     }
                 }
@@ -270,17 +264,17 @@ fun BlackBoxLogScreen(
                 Button(
                     onClick = onExportReport,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = GlassCyan.copy(alpha = 0.24f),
-                        contentColor = GlassTextPrimary
+                        containerColor = glass.accentCyan.copy(alpha = if (glass.isDark) 0.24f else 0.16f),
+                        contentColor = glass.textPrimary
                     ),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
-                        .border(1.dp, GlassCyan.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                        .border(1.dp, glass.accentCyan.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
                         .testTag("export_full_diagnostic_report_button")
                 ) {
-                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp), tint = GlassCyan)
+                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp), tint = glass.accentCyan)
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = "Export Full Diagnostic Report",
@@ -296,19 +290,19 @@ fun BlackBoxLogScreen(
                         onRunAnalysis()
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = GlassViolet.copy(alpha = 0.24f),
-                        contentColor = GlassTextPrimary
+                        containerColor = glass.accentViolet.copy(alpha = if (glass.isDark) 0.24f else 0.16f),
+                        contentColor = glass.textPrimary
                     ),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .height(48.dp)
-                        .border(1.dp, GlassViolet.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                        .border(1.dp, glass.accentViolet.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
                         .testTag("run_diagnostics_analyzer_button")
                 ) {
                     if (isAnalyzing) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = GlassViolet)
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = glass.accentViolet)
                     } else {
-                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp), tint = GlassViolet)
+                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp), tint = glass.accentViolet)
                     }
                     Spacer(Modifier.width(6.dp))
                     Text("Analyze", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -327,25 +321,25 @@ fun BlackBoxLogScreen(
                 LogFilterPill.entries.forEach { pill ->
                     val selected = pill == selectedPill
                     val accent = when (pill) {
-                        LogFilterPill.FLOW -> GlassEmerald
-                        LogFilterPill.ERRORS -> GlassRose
-                        LogFilterPill.SPEED -> GlassCyan
-                        LogFilterPill.TORRENT -> GlassCyan
-                        LogFilterPill.CLOUD -> GlassViolet
-                        LogFilterPill.FILES -> GlassEmerald
-                        LogFilterPill.SYSTEM -> GlassAmber
-                        LogFilterPill.INSIGHTS -> GlassMagenta
-                        LogFilterPill.ALL -> GlassTextPrimary
+                        LogFilterPill.FLOW -> glass.accentEmerald
+                        LogFilterPill.ERRORS -> glass.accentRose
+                        LogFilterPill.SPEED -> glass.accentCyan
+                        LogFilterPill.TORRENT -> glass.accentCyan
+                        LogFilterPill.CLOUD -> glass.accentViolet
+                        LogFilterPill.FILES -> glass.accentEmerald
+                        LogFilterPill.SYSTEM -> glass.accentAmber
+                        LogFilterPill.INSIGHTS -> glass.accentMagenta
+                        LogFilterPill.ALL -> glass.textPrimary
                     }
                     val shape = RoundedCornerShape(50)
                     Box(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .clip(shape)
-                            .background(if (selected) accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.06f), shape)
+                            .background(if (selected) accent.copy(alpha = if (glass.isDark) 0.24f else 0.14f) else glass.subtleFill, shape)
                             .border(
                                 1.dp,
-                                if (selected) accent.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.14f),
+                                if (selected) accent.copy(alpha = 0.72f) else glass.borderBottom,
                                 shape
                             )
                             .clickable { selectedPill = pill }
@@ -355,7 +349,7 @@ fun BlackBoxLogScreen(
                     ) {
                         Text(
                             text = pill.label,
-                            color = if (selected) accent else GlassTextSecondary,
+                            color = if (selected) accent else glass.textSecondary,
                             fontSize = 11.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1
@@ -394,31 +388,31 @@ fun BlackBoxLogScreen(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text("Search op_id, file, subsystem, errno...", color = GlassTextSecondary, fontSize = 12.sp) },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = GlassTextSecondary, modifier = Modifier.size(18.dp)) },
+                        placeholder = { Text("Search op_id, file, subsystem, errno...", color = glass.textSecondary, fontSize = 12.sp) },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = glass.textSecondary, modifier = Modifier.size(18.dp)) },
                         trailingIcon = {
                             if (searchQuery.isNotEmpty()) {
                                 IconButton(onClick = { searchQuery = "" }) {
-                                    Icon(Icons.Filled.Clear, contentDescription = "Clear search", tint = GlassTextSecondary, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Filled.Clear, contentDescription = "Clear search", tint = glass.textSecondary, modifier = Modifier.size(18.dp))
                                 }
                             }
                         },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = GlassCyan.copy(alpha = 0.7f),
-                            unfocusedBorderColor = Color.White.copy(alpha = 0.16f),
-                            focusedTextColor = GlassTextPrimary,
-                            unfocusedTextColor = GlassTextPrimary,
-                            focusedContainerColor = Color(0x88131722),
-                            unfocusedContainerColor = Color(0x66131722)
+                            focusedBorderColor = glass.accentCyan.copy(alpha = 0.7f),
+                            unfocusedBorderColor = glass.borderMid,
+                            focusedTextColor = glass.textPrimary,
+                            unfocusedTextColor = glass.textPrimary,
+                            focusedContainerColor = glass.surfaceTint.copy(alpha = if (glass.isDark) 0.56f else 0.78f),
+                            unfocusedContainerColor = glass.surfaceTint.copy(alpha = if (glass.isDark) 0.42f else 0.64f)
                         ),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("blackbox_search_input")
                     )
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Live", color = GlassTextSecondary, fontSize = 10.sp)
+                        Text("Live", color = glass.textSecondary, fontSize = 10.sp)
                         Switch(
                             checked = autoScroll,
                             onCheckedChange = { autoScroll = it },
@@ -444,13 +438,13 @@ fun BlackBoxLogScreen(
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .clip(shape)
-                                .background(if (active) GlassAmber.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.05f), shape)
-                                .border(0.8.dp, if (active) GlassAmber.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.12f), shape)
+                                .background(if (active) glass.accentAmber.copy(alpha = if (glass.isDark) 0.22f else 0.14f) else glass.subtleFill, shape)
+                                .border(0.8.dp, if (active) glass.accentAmber.copy(alpha = 0.65f) else glass.borderBottom, shape)
                                 .clickable { severityFilter = sf }
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(sf.label, color = if (active) GlassAmber else GlassTextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                            Text(sf.label, color = if (active) glass.accentAmber else glass.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                     TimeRangeFilter.entries.forEach { tr ->
@@ -460,13 +454,13 @@ fun BlackBoxLogScreen(
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .clip(shape)
-                                .background(if (active) GlassCyan.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.05f), shape)
-                                .border(0.8.dp, if (active) GlassCyan.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.12f), shape)
+                                .background(if (active) glass.accentCyan.copy(alpha = if (glass.isDark) 0.22f else 0.14f) else glass.subtleFill, shape)
+                                .border(0.8.dp, if (active) glass.accentCyan.copy(alpha = 0.65f) else glass.borderBottom, shape)
                                 .clickable { timeRange = tr }
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(tr.label, color = if (active) GlassCyan else GlassTextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                            Text(tr.label, color = if (active) glass.accentCyan else glass.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
@@ -476,7 +470,7 @@ fun BlackBoxLogScreen(
                 // Terminal card
                 LiquidGlassCard(
                     cornerRadius = 18.dp,
-                    tintAlpha = 0.76f,
+                    tintAlpha = if (glass.isDark) 0.76f else 0.82f,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -489,17 +483,17 @@ fun BlackBoxLogScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
-                            Icon(Icons.Filled.Terminal, contentDescription = null, tint = GlassTextSecondary, modifier = Modifier.size(34.dp))
+                            Icon(Icons.Filled.Terminal, contentDescription = null, tint = glass.textSecondary, modifier = Modifier.size(34.dp))
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 text = "No matching events yet",
-                                color = GlassTextPrimary,
+                                color = glass.textPrimary,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 14.sp
                             )
                             Text(
                                 text = "All crashes, speed samples, TeraBox API calls, and file ops record to /Torrents/.logs/ automatically.",
-                                color = GlassTextSecondary,
+                                color = glass.textSecondary,
                                 fontSize = 12.sp
                             )
                         }
@@ -523,13 +517,14 @@ fun BlackBoxLogScreen(
 
 @Composable
 private fun TerminalLogRow(ev: BlackBoxEvent) {
+    val glass = LocalLiquidGlassPalette.current
     val color = when {
-        ev.level == BlackBoxLevel.CRASH || ev.level == BlackBoxLevel.ERROR -> GlassRose
-        ev.level == BlackBoxLevel.WARN -> GlassAmber
-        ev.category == BlackBoxCategory.SPEED_LOG || ev.category == BlackBoxCategory.TORRENT_STATE -> GlassCyan
-        ev.category == BlackBoxCategory.CLOUD_API -> GlassViolet
-        ev.category == BlackBoxCategory.FILE_OP -> GlassEmerald
-        else -> GlassTextPrimary
+        ev.level == BlackBoxLevel.CRASH || ev.level == BlackBoxLevel.ERROR -> glass.accentRose
+        ev.level == BlackBoxLevel.WARN -> glass.accentAmber
+        ev.category == BlackBoxCategory.SPEED_LOG || ev.category == BlackBoxCategory.TORRENT_STATE -> glass.accentCyan
+        ev.category == BlackBoxCategory.CLOUD_API -> glass.accentViolet
+        ev.category == BlackBoxCategory.FILE_OP -> glass.accentEmerald
+        else -> glass.textPrimary
     }
     Column(
         modifier = Modifier
@@ -555,23 +550,24 @@ private fun InsightsContent(
     isAnalyzing: Boolean,
     onRunAnalysis: () -> Unit
 ) {
+    val glass = LocalLiquidGlassPalette.current
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(bottom = 20.dp),
         modifier = Modifier.fillMaxSize()
     ) {
         item {
-            LiquidGlassCard(cornerRadius = 18.dp, accentGlow = GlassViolet) {
+            LiquidGlassCard(cornerRadius = 18.dp, accentGlow = glass.accentViolet) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            GlassIconSquircle(Icons.Filled.Analytics, GlassViolet)
+                            GlassIconSquircle(Icons.Filled.Analytics, glass.accentViolet)
                             Column {
-                                Text("System Efficiency Advisor", color = GlassTextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text("System Efficiency Advisor", color = glass.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                 Text(
                                     text = if (report == null) "Tap Analyze to scan disk JSONL logs"
                                     else "${report.totalEventsScanned} events scanned • ${report.errorCount} errors • ${report.crashCount} crashes",
-                                    color = GlassTextSecondary,
+                                    color = glass.textSecondary,
                                     fontSize = 11.sp
                                 )
                             }
@@ -580,14 +576,14 @@ private fun InsightsContent(
                             onClick = onRunAnalysis,
                             modifier = Modifier.testTag("insights_refresh_button")
                         ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = "Re-run diagnostics", tint = GlassCyan)
+                            Icon(Icons.Filled.Refresh, contentDescription = "Re-run diagnostics", tint = glass.accentCyan)
                         }
                     }
 
                     if (isAnalyzing) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = GlassCyan)
-                            Text("Streaming session JSONL logs on IO thread...", color = GlassTextSecondary, fontSize = 12.sp)
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = glass.accentCyan)
+                            Text("Streaming session JSONL logs on IO thread...", color = glass.textSecondary, fontSize = 12.sp)
                         }
                     }
 
@@ -596,13 +592,13 @@ private fun InsightsContent(
                             MetricChip(
                                 label = "DL Avg / Peak",
                                 value = "${report.avgDownloadBps / 1024} / ${report.peakDownloadBps / 1024} KB/s",
-                                accent = GlassCyan,
+                                accent = glass.accentCyan,
                                 modifier = Modifier.weight(1f)
                             )
                             MetricChip(
                                 label = "UL Avg / Peak",
                                 value = "${report.avgUploadBps / 1024} / ${report.peakUploadBps / 1024} KB/s",
-                                accent = GlassViolet,
+                                accent = glass.accentViolet,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -610,13 +606,13 @@ private fun InsightsContent(
                             MetricChip(
                                 label = "Overhead / Idle",
                                 value = "${String.format(Locale.US, "%.1f", report.overheadRatioPercent)}% • ${report.idleMinutes}m",
-                                accent = GlassEmerald,
+                                accent = glass.accentEmerald,
                                 modifier = Modifier.weight(1f)
                             )
                             MetricChip(
                                 label = "Stalls / 31355",
                                 value = "${report.stallWatchdogTriggers} • ${report.errno31355Count}",
-                                accent = if (report.errno31355Count > 0 || report.stallWatchdogTriggers >= 3) GlassAmber else GlassEmerald,
+                                accent = if (report.errno31355Count > 0 || report.stallWatchdogTriggers >= 3) glass.accentAmber else glass.accentEmerald,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -624,13 +620,13 @@ private fun InsightsContent(
                             MetricChip(
                                 label = "Min Free RAM",
                                 value = if (report.minFreeRamMb > 0) "${report.minFreeRamMb} MB" else "Pending",
-                                accent = if (report.minFreeRamMb in 1..350L) GlassRose else GlassEmerald,
+                                accent = if (report.minFreeRamMb in 1..350L) glass.accentRose else glass.accentEmerald,
                                 modifier = Modifier.weight(1f)
                             )
                             MetricChip(
                                 label = "Net Drops / Therm",
                                 value = "${report.networkDropEvents} • ${report.overheatEvents}",
-                                accent = if (report.networkDropEvents >= 2 || report.overheatEvents > 0) GlassAmber else GlassEmerald,
+                                accent = if (report.networkDropEvents >= 2 || report.overheatEvents > 0) glass.accentAmber else glass.accentEmerald,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -649,6 +645,7 @@ private fun InsightsContent(
 
 @Composable
 private fun MetricChip(label: String, value: String, accent: Color, modifier: Modifier = Modifier) {
+    val glass = LocalLiquidGlassPalette.current
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
@@ -656,18 +653,19 @@ private fun MetricChip(label: String, value: String, accent: Color, modifier: Mo
             .border(0.7.dp, accent.copy(alpha = 0.32f), RoundedCornerShape(12.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
-        Text(label, color = GlassTextSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, color = glass.textSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(2.dp))
-        Text(value, color = GlassTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(value, color = glass.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
 private fun InsightCard(insight: DiagnosticInsight) {
+    val glass = LocalLiquidGlassPalette.current
     val (accent, icon) = when (insight.severity) {
-        InsightSeverity.CRITICAL -> GlassRose to Icons.Filled.ErrorOutline
-        InsightSeverity.WARNING -> GlassAmber to Icons.Filled.WarningAmber
-        InsightSeverity.OPTIMAL -> GlassEmerald to Icons.Filled.CheckCircle
+        InsightSeverity.CRITICAL -> glass.accentRose to Icons.Filled.ErrorOutline
+        InsightSeverity.WARNING -> glass.accentAmber to Icons.Filled.WarningAmber
+        InsightSeverity.OPTIMAL -> glass.accentEmerald to Icons.Filled.CheckCircle
     }
     LiquidGlassCard(cornerRadius = 18.dp, accentGlow = accent) {
         Row(
@@ -686,7 +684,7 @@ private fun InsightCard(insight: DiagnosticInsight) {
                 ) {
                     Text(
                         text = insight.title,
-                        color = GlassTextPrimary,
+                        color = glass.textPrimary,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
                         modifier = Modifier.weight(1f)
@@ -695,7 +693,7 @@ private fun InsightCard(insight: DiagnosticInsight) {
                 }
                 Text(
                     text = insight.recommendation,
-                    color = GlassTextSecondary,
+                    color = glass.textSecondary,
                     fontSize = 12.sp,
                     lineHeight = 16.sp
                 )
@@ -713,6 +711,7 @@ private fun LiveDataFlowContent(
     onSaveBaseline: () -> Unit,
     onRetentionChange: (Int) -> Unit
 ) {
+    val glass = LocalLiquidGlassPalette.current
     fun fmtMb(bytes: Long): String = String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
     fun fmtKb(bps: Long): String = "${bps / 1024L} KB/s"
 
@@ -722,34 +721,34 @@ private fun LiveDataFlowContent(
         modifier = Modifier.fillMaxSize()
     ) {
         item {
-            LiquidGlassCard(cornerRadius = 18.dp, accentGlow = GlassEmerald) {
+            LiquidGlassCard(cornerRadius = 18.dp, accentGlow = glass.accentEmerald) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Live System Data Flow", color = GlassTextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("Live System Data Flow", color = glass.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     Text(
                         "Confirmed bytes only count after independent remote verification.",
-                        color = GlassTextSecondary,
+                        color = glass.textSecondary,
                         fontSize = 11.sp
                     )
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricChip("DL / UL Speed", "${fmtKb(flow.downloadBps)} / ${fmtKb(flow.uploadBps)}", GlassCyan, Modifier.weight(1f))
-                        MetricChip("Peers / Workers", "${flow.activePeers}p • ${flow.activeDownloadWorkers}dl/${flow.activeUploadSlots}ul", GlassViolet, Modifier.weight(1f))
+                        MetricChip("DL / UL Speed", "${fmtKb(flow.downloadBps)} / ${fmtKb(flow.uploadBps)}", glass.accentCyan, Modifier.weight(1f))
+                        MetricChip("Peers / Workers", "${flow.activePeers}p • ${flow.activeDownloadWorkers}dl/${flow.activeUploadSlots}ul", glass.accentViolet, Modifier.weight(1f))
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricChip("Sent vs Acked", "${fmtMb(flow.uploadBytesTransmitted)} / ${fmtMb(flow.uploadBytesAcked)}", GlassAmber, Modifier.weight(1f))
-                        MetricChip("Confirmed Cloud", fmtMb(flow.uploadBytesConfirmed), GlassEmerald, Modifier.weight(1f))
+                        MetricChip("Sent vs Acked", "${fmtMb(flow.uploadBytesTransmitted)} / ${fmtMb(flow.uploadBytesAcked)}", glass.accentAmber, Modifier.weight(1f))
+                        MetricChip("Confirmed Cloud", fmtMb(flow.uploadBytesConfirmed), glass.accentEmerald, Modifier.weight(1f))
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricChip("Queue / Retries", "${flow.pendingUploadJobs}q • ${flow.retryCount}r • ${flow.errorCount}e", GlassRose, Modifier.weight(1f))
+                        MetricChip("Queue / Retries", "${flow.pendingUploadJobs}q • ${flow.retryCount}r • ${flow.errorCount}e", glass.accentRose, Modifier.weight(1f))
                         MetricChip(
                             "Free Storage",
                             if (flow.availableStorageBytes > 0L) String.format(Locale.US, "%.2f GB", flow.availableStorageBytes / (1024.0 * 1024.0 * 1024.0)) else "Pending",
-                            GlassCyan,
+                            glass.accentCyan,
                             Modifier.weight(1f)
                         )
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricChip("DNS / Connect", "${flow.dnsAvgMs}ms / ${flow.connectAvgMs}ms", GlassCyan, Modifier.weight(1f))
-                        MetricChip("Srv / Merge / Ver", "${flow.serverRespAvgMs}/${flow.mergeAvgMs}/${flow.verifyAvgMs}ms", GlassViolet, Modifier.weight(1f))
+                        MetricChip("DNS / Connect", "${flow.dnsAvgMs}ms / ${flow.connectAvgMs}ms", glass.accentCyan, Modifier.weight(1f))
+                        MetricChip("Srv / Merge / Ver", "${flow.serverRespAvgMs}/${flow.mergeAvgMs}/${flow.verifyAvgMs}ms", glass.accentViolet, Modifier.weight(1f))
                     }
                 }
             }
@@ -757,20 +756,20 @@ private fun LiveDataFlowContent(
 
         // Before/After Baseline Comparison
         item {
-            LiquidGlassCard(cornerRadius = 18.dp, accentGlow = GlassCyan) {
+            LiquidGlassCard(cornerRadius = 18.dp, accentGlow = glass.accentCyan) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Before / After Comparison", color = GlassTextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("Before / After Comparison", color = glass.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             Text(
                                 if (baseline == null) "Save a baseline snapshot before tuning." else "Comparing live metrics vs saved baseline.",
-                                color = GlassTextSecondary,
+                                color = glass.textSecondary,
                                 fontSize = 11.sp
                             )
                         }
                         Button(
                             onClick = onSaveBaseline,
-                            colors = ButtonDefaults.buttonColors(containerColor = GlassCyan.copy(alpha = 0.22f), contentColor = GlassTextPrimary),
+                            colors = ButtonDefaults.buttonColors(containerColor = glass.accentCyan.copy(alpha = if (glass.isDark) 0.22f else 0.14f), contentColor = glass.textPrimary),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.height(48.dp)
                         ) {
@@ -783,7 +782,7 @@ private fun LiveDataFlowContent(
                         val retryDelta = flow.retryCount - baseline.retryCount
                         Text(
                             "UL delta: ${if (ulDelta >= 0) "+" else ""}${ulDelta} KB/s | Chunk avg: ${if (chunkDelta >= 0) "+" else ""}${chunkDelta}ms | Retries: ${if (retryDelta >= 0) "+" else ""}$retryDelta",
-                            color = GlassCyan,
+                            color = glass.accentCyan,
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace
                         )
@@ -800,7 +799,7 @@ private fun LiveDataFlowContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Log Retention Cap", color = GlassTextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                    Text("Log Retention Cap", color = glass.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(5, 15, 30).forEach { mb ->
                             val active = mb == retentionMb
@@ -809,13 +808,13 @@ private fun LiveDataFlowContent(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .clip(shape)
-                                    .background(if (active) GlassEmerald.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.06f), shape)
-                                    .border(0.8.dp, if (active) GlassEmerald else Color.White.copy(alpha = 0.14f), shape)
+                                    .background(if (active) glass.accentEmerald.copy(alpha = if (glass.isDark) 0.24f else 0.14f) else glass.subtleFill, shape)
+                                    .border(0.8.dp, if (active) glass.accentEmerald else glass.borderBottom, shape)
                                     .clickable { onRetentionChange(mb) }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("${mb}MB", color = if (active) GlassEmerald else GlassTextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Text("${mb}MB", color = if (active) glass.accentEmerald else glass.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -827,7 +826,7 @@ private fun LiveDataFlowContent(
         item {
             Text(
                 "System Interruptions (${interruptions.size})",
-                color = GlassTextPrimary,
+                color = glass.textPrimary,
                 fontWeight = FontWeight.Bold,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(top = 4.dp, start = 2.dp)
@@ -838,7 +837,7 @@ private fun LiveDataFlowContent(
                 LiquidGlassCard(cornerRadius = 16.dp) {
                     Text(
                         "No interruptions recorded in this session.",
-                        color = GlassTextSecondary,
+                        color = glass.textSecondary,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(14.dp)
                     )
@@ -849,30 +848,30 @@ private fun LiveDataFlowContent(
                 val accent = when (rec.category) {
                     InterruptionCategory.ACTUAL_INTERRUPTION,
                     InterruptionCategory.NETWORK_DISCONNECTION,
-                    InterruptionCategory.BACKGROUND_RESTRICTION -> GlassRose
-                    else -> GlassAmber
+                    InterruptionCategory.BACKGROUND_RESTRICTION -> glass.accentRose
+                    else -> glass.accentAmber
                 }
                 LiquidGlassCard(cornerRadius = 14.dp, accentGlow = accent) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(rec.category.label, color = accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            Text("${rec.durationMs}ms", color = GlassTextSecondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                            Text("${rec.durationMs}ms", color = glass.textSecondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                         }
                         Text(
                             "${rec.subsystem} | ${rec.previousState} -> ${rec.newState} | op=${rec.operationId}",
-                            color = GlassTextPrimary,
+                            color = glass.textPrimary,
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace
                         )
                         Text(
                             "Cause (${if (rec.isInferredCause) "inferred" else "measured"}): ${rec.rootCause}",
-                            color = GlassTextSecondary,
+                            color = glass.textSecondary,
                             fontSize = 11.sp
                         )
                         if (rec.recoveryAction.isNotBlank()) {
                             Text(
                                 "Recovery: ${rec.recoveryAction} -> ${rec.recoveryResult}",
-                                color = GlassEmerald,
+                                color = glass.accentEmerald,
                                 fontSize = 10.5.sp
                             )
                         }

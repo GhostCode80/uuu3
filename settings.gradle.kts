@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "UK Uploader 2"
+rootProject.name = "AirDrive Lite"
 
 include(":app")

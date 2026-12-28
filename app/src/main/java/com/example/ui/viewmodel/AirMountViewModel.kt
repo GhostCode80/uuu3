@@ -185,6 +185,7 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
 
     val torrentSpeedHistory = TorrentCloudService.speedHistory
     val sandboxUsedBytes = TorrentCloudService.sandboxUsedBytes
+    val serviceSandboxSnapshot = TorrentCloudService.sandboxStorageSnapshot
     val torrentServiceStatus = TorrentCloudService.serviceStatus
     val conveyorStatus = TorrentCloudService.conveyorStatus
     val trackersByTorrent = TorrentCloudService.trackersByTorrent
@@ -296,6 +297,62 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
 
     val preferences: StateFlow<AppPreferences> = prefsRepo.preferences
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppPreferences())
+
+    private val deviceProfileCached: com.example.diagnostics.DeviceProfile by lazy {
+        com.example.diagnostics.DeviceProfile.detect(app)
+    }
+
+    val sandboxStorageSnapshot: StateFlow<com.example.torrent.SandboxStorageSnapshot> = combine(
+        preferences,
+        torrents,
+        allTorrentFiles,
+        sandboxUsedBytes,
+        serviceSandboxSnapshot
+    ) { prefs, torrentList, fileList, usedBytes, _ ->
+        val stat = runCatching { StatFs(app.filesDir.absolutePath) }.getOrNull()
+        val totalStorage = stat?.totalBytes ?: deviceProfileCached.totalStorageBytes
+        val availStorage = stat?.availableBytes ?: 0L
+        val hasLargeCloud = torrentList.any {
+            it.downloadToCloud &&
+                it.totalBytes > com.example.torrent.SandboxStoragePolicy.LARGE_TORRENT_THRESHOLD_BYTES &&
+                it.stateEnum !in listOf(TorrentState.COMPLETED, TorrentState.ERROR, TorrentState.PAUSED)
+        }
+        val activeTorrentIds = torrentList.asSequence()
+            .filter { it.downloadToCloud && it.stateEnum !in listOf(TorrentState.COMPLETED, TorrentState.ERROR, TorrentState.PAUSED) }
+            .map { it.id }
+            .toSet()
+        val selectedRemaining = fileList.asSequence()
+            .filter {
+                it.torrentId in activeTorrentIds &&
+                    !it.isEffectivePadding &&
+                    it.priorityEnum != TorrentFilePriority.SKIP &&
+                    !it.cloudUploaded &&
+                    !it.localDeleted
+            }
+            .sumOf { (it.sizeBytes - it.downloadedBytes).coerceAtLeast(0L) }
+        com.example.torrent.SandboxStoragePolicy.computeSnapshot(
+            mode = prefs.sandboxLimitModeEnum,
+            manualLimitMb = prefs.torrentSandboxCapMb,
+            totalPhoneStorageBytes = totalStorage,
+            availablePhysicalStorageBytes = availStorage,
+            currentSandboxUsageBytes = usedBytes,
+            protectedReserveBytes = deviceProfileCached.minFreeReserveBytes,
+            pendingPieceWriteBytes = deviceProfileCached.maxQueuedDiskBytes.toLong(),
+            selectedRemainingBytes = selectedRemaining,
+            hasLargeCloudTorrent = hasLargeCloud
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = com.example.torrent.SandboxStoragePolicy.computeSnapshot(
+            mode = com.example.torrent.SandboxLimitMode.AUTOMATIC,
+            manualLimitMb = 6656,
+            totalPhoneStorageBytes = 0L,
+            availablePhysicalStorageBytes = 0L,
+            currentSandboxUsageBytes = 0L,
+            protectedReserveBytes = com.example.torrent.SandboxStoragePolicy.MIN_FLOOR_BYTES
+        )
+    )
 
     private val _currentTab = MutableStateFlow(AppTab.DASHBOARD)
     val currentTab: StateFlow<AppTab> = _currentTab.asStateFlow()
@@ -1162,7 +1219,15 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
     ) {
         val isFileUri = magnetOrUri.startsWith("content://", true) || magnetOrUri.startsWith("file://", true)
         val isRemoteUrl = com.example.torrent.TorrentTrackers.isRemoteTorrentUrl(magnetOrUri)
-        val initialHash = if (isFileUri || isRemoteUrl) "" else TorrentCloudService.extractInfoHash(magnetOrUri)
+        val magnetCheck = if (isFileUri || isRemoteUrl) null else com.example.torrent.TorrentIdentityHelper.inspectMagnetOrHash(magnetOrUri)
+        if (magnetCheck is com.example.torrent.TorrentIdentityHelper.MagnetCheckResult.UnsupportedV2Only) {
+            emitMessage("Pure BitTorrent v2 magnets (urn:btmh only) are not yet supported.")
+            return
+        }
+        val initialHash = when (magnetCheck) {
+            is com.example.torrent.TorrentIdentityHelper.MagnetCheckResult.Supported -> magnetCheck.v1InfoHash
+            else -> ""
+        }
         if (!isFileUri && !isRemoteUrl && initialHash.isBlank()) {
             emitMessage("Invalid magnet URI, infohash, or .torrent URL")
             return
@@ -1181,14 +1246,23 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
                     return@launch
                 }
                 storedUri = cached.toURI().toString()
-                runCatching {
+                val parseResult = runCatching {
                     val ti = withContext(Dispatchers.IO) { org.libtorrent4j.TorrentInfo(cached.readBytes()) }
-                    val parsedHash = ti.infoHash().toHex().lowercase()
+                    val parsedHash = com.example.torrent.TorrentIdentityHelper.extractSupportedV1Hash(ti)
+                    Triple(parsedHash, ti.name(), true)
+                }.getOrNull()
+                if (parseResult != null && parseResult.first == null) {
+                    withContext(Dispatchers.IO) { cached.delete() }
+                    emitMessage("Pure BitTorrent v2 (.torrent without SHA-1 v1 hash) is not yet supported.")
+                    return@launch
+                }
+                if (parseResult != null) {
+                    val parsedHash = parseResult.first.orEmpty()
                     if (com.example.torrent.TorrentFileStorage.isRealInfoHash(parsedHash)) {
                         resolvedHash = parsedHash
                     }
                     if (resolvedName.isBlank() || resolvedName == "Torrent" || resolvedName == "Torrent File") {
-                        ti.name().takeIf { it.isNotBlank() }?.let { resolvedName = it }
+                        parseResult.second.takeIf { it.isNotBlank() }?.let { resolvedName = it }
                     }
                 }
             }
@@ -1583,8 +1657,26 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun updateTorrentSandboxCapGb(gb: Int) = viewModelScope.launch { prefsRepo.setTorrentSandboxCapGb(gb) }
-    fun updateTorrentSandboxCapMb(mb: Int) = viewModelScope.launch { prefsRepo.setTorrentSandboxCapMb(mb) }
+    fun updateTorrentSandboxCapGb(gb: Int) = viewModelScope.launch {
+        prefsRepo.setTorrentSandboxCapGb(gb)
+        if (TorrentCloudService.isServiceRunning) {
+            TorrentCloudService.sendAction(app, TorrentCloudService.ACTION_APPLY_STORAGE_POLICY)
+        }
+    }
+    fun updateTorrentSandboxCapMb(mb: Int) = viewModelScope.launch {
+        prefsRepo.setTorrentSandboxCapMb(mb)
+        if (TorrentCloudService.isServiceRunning) {
+            TorrentCloudService.sendAction(app, TorrentCloudService.ACTION_APPLY_STORAGE_POLICY)
+        }
+    }
+    fun applySandboxStoragePolicy(mode: com.example.torrent.SandboxLimitMode, manualLimitMb: Int) = viewModelScope.launch {
+        prefsRepo.applySandboxStoragePolicy(mode.name, manualLimitMb)
+        if (TorrentCloudService.isServiceRunning) {
+            TorrentCloudService.sendAction(app, TorrentCloudService.ACTION_APPLY_STORAGE_POLICY)
+        }
+        val modeLabel = if (mode == com.example.torrent.SandboxLimitMode.AUTOMATIC) "Automatic" else "Manual (${String.format(java.util.Locale.US, "%.1f GB", manualLimitMb / 1024f)})"
+        emitMessage("Sandbox storage policy applied: $modeLabel")
+    }
     fun updateSrtfWindowSize(size: Int) = viewModelScope.launch { prefsRepo.setSrtfWindowSize(size) }
     fun updateSkipSidecarMetadata(enabled: Boolean) = viewModelScope.launch { prefsRepo.setSkipSidecarMetadata(enabled) }
     fun updateDownloadSubtitlesLast(enabled: Boolean) = viewModelScope.launch { prefsRepo.setDownloadSubtitlesLast(enabled) }
@@ -1706,7 +1798,7 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 app.startActivity(fallback)
-            }.onFailure { emitMessage("Open the system Files app to see AirMount Drives") }
+            }.onFailure { emitMessage("Open the system Files app to see AirDrive Lite Drives") }
         }
     }
 
@@ -1731,7 +1823,13 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
         maxSimultaneousFiles: Int,
         pieceSelection: String,
         seedingBehavior: String,
-        seedRatioLimit: Float
+        seedRatioLimit: Float,
+        adaptiveBufferEnabled: Boolean = true,
+        adaptiveLowThresholdPct: Int = 60,
+        adaptiveHighThresholdPct: Int = 80,
+        adaptiveLowLimit: Int = 6,
+        adaptiveMidLimit: Int = 2,
+        adaptiveHighLimit: Int = 1
     ) {
         viewModelScope.launch(uiErrorHandler) {
             prefsRepo.saveTraditionalSettings(
@@ -1744,7 +1842,13 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
                 maxSimultaneousFiles = maxSimultaneousFiles,
                 pieceSelection = pieceSelection,
                 seedingBehavior = seedingBehavior,
-                seedRatioLimit = seedRatioLimit
+                seedRatioLimit = seedRatioLimit,
+                adaptiveBufferEnabled = adaptiveBufferEnabled,
+                adaptiveLowThresholdPct = adaptiveLowThresholdPct,
+                adaptiveHighThresholdPct = adaptiveHighThresholdPct,
+                adaptiveLowLimit = adaptiveLowLimit,
+                adaptiveMidLimit = adaptiveMidLimit,
+                adaptiveHighLimit = adaptiveHighLimit
             )
             if (TorrentCloudService.isServiceRunning) {
                 TorrentCloudService.sendAction(app, TorrentCloudService.ACTION_APPLY_LIMITS)
@@ -1758,7 +1862,7 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
             }
             AppEventLogger.info(
                 EventCategory.TRADITIONAL_ENGINE,
-                "Saved settings: active=$maxActiveTorrents/$maxActiveDownloads, conn=$maxPerTorrentConnections/$maxGlobalConnections, files=${if (maxSimultaneousFiles == 0) "ALL" else maxSimultaneousFiles}, mode=$pieceSelection, seed=$seedingBehavior"
+                "Saved settings: active=$maxActiveTorrents/$maxActiveDownloads, conn=$maxPerTorrentConnections/$maxGlobalConnections, files=${if (maxSimultaneousFiles == 0) "ALL" else maxSimultaneousFiles}, adaptive=${if (adaptiveBufferEnabled) "ON($adaptiveLowThresholdPct%/$adaptiveHighThresholdPct% -> $adaptiveLowLimit/$adaptiveMidLimit/$adaptiveHighLimit)" else "OFF"}, mode=$pieceSelection, seed=$seedingBehavior"
             )
             emitMessage("Traditional engine settings saved")
         }

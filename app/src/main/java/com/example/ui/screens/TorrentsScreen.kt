@@ -142,14 +142,7 @@ import com.example.ui.components.formatBytes
 import com.example.ui.components.formatSpeed
 import com.example.ui.theme.AirAmber
 import com.example.ui.theme.AirTeal
-import com.example.ui.theme.GlassAmber
-import com.example.ui.theme.GlassCyan
-import com.example.ui.theme.GlassEmerald
-import com.example.ui.theme.GlassMagenta
-import com.example.ui.theme.GlassRose
-import com.example.ui.theme.GlassTextPrimary
-import com.example.ui.theme.GlassTextSecondary
-import com.example.ui.theme.GlassViolet
+import com.example.ui.theme.LocalLiquidGlassPalette
 import java.util.Locale
 
 private enum class TorrentFilter(val label: String) {
@@ -238,6 +231,7 @@ fun TorrentsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val glass = LocalLiquidGlassPalette.current
     val speedLogEntries by DownloadSpeedLogger.entries.collectAsStateWithLifecycle()
     val speedSummary by DownloadSpeedLogger.summary.collectAsStateWithLifecycle()
     var showAddDialog by remember(initialMagnet) { mutableStateOf(initialMagnet != null) }
@@ -303,8 +297,8 @@ fun TorrentsScreen(
                 onClick = { showAddDialog = true },
                 icon = { Icon(Icons.Filled.Add, contentDescription = null) },
                 text = { Text("Add Torrent") },
-                containerColor = GlassCyan,
-                contentColor = Color(0xFF04131E),
+                containerColor = glass.accentCyan,
+                contentColor = glass.onAccent,
                 modifier = Modifier
                     .padding(bottom = 84.dp)
                     .testTag("add_torrent_fab")
@@ -359,7 +353,7 @@ fun TorrentsScreen(
                 // Dashboard: Sandbox + Speed Graph + Global Controls (Liquid Glass)
                 item {
                     LiquidGlassCard(
-                        accentGlow = GlassCyan,
+                        accentGlow = glass.accentCyan,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -369,8 +363,8 @@ fun TorrentsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Icon(Icons.Filled.Storage, null, tint = GlassCyan, modifier = Modifier.size(20.dp))
-                                    Text("Torrent Engine", style = MaterialTheme.typography.titleMedium, color = GlassTextPrimary)
+                                    Icon(Icons.Filled.Storage, null, tint = glass.accentCyan, modifier = Modifier.size(20.dp))
+                                    Text("Torrent Engine", style = MaterialTheme.typography.titleMedium, color = glass.textPrimary)
                                     InfoIconButton(topic = HelpTopic.SWARM_SPEED_TUNING)
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -380,19 +374,19 @@ fun TorrentsScreen(
                                         modifier = Modifier.testTag("torrents_turtle_toggle")
                                     )
                                     IconButton(onClick = onBoostAll, modifier = Modifier.testTag("boost_all_torrents_button")) {
-                                        Icon(Icons.Filled.Bolt, contentDescription = "Boost trackers & peers", tint = GlassEmerald)
+                                        Icon(Icons.Filled.Bolt, contentDescription = "Boost trackers & peers", tint = glass.accentEmerald)
                                     }
-                                    IconButton(onClick = onPauseAll) { Icon(Icons.Filled.PauseCircleOutline, contentDescription = "Pause all", tint = GlassTextPrimary) }
-                                    IconButton(onClick = onResumeAll) { Icon(Icons.Filled.PlayCircleOutline, contentDescription = "Resume all", tint = GlassTextPrimary) }
+                                    IconButton(onClick = onPauseAll) { Icon(Icons.Filled.PauseCircleOutline, contentDescription = "Pause all", tint = glass.textPrimary) }
+                                    IconButton(onClick = onResumeAll) { Icon(Icons.Filled.PlayCircleOutline, contentDescription = "Resume all", tint = glass.textPrimary) }
                                     IconButton(onClick = onOpenSpeedSettings, modifier = Modifier.testTag("torrents_speed_settings_button")) {
-                                        Icon(Icons.Filled.Tune, contentDescription = "Speed & rate limits", tint = GlassCyan)
+                                        Icon(Icons.Filled.Tune, contentDescription = "Speed & rate limits", tint = glass.accentCyan)
                                     }
                                 }
                             }
                             GlowingProgressBar(
                                 progress = capFraction.coerceAtLeast(0.01f),
-                                startColor = if (capFraction >= 0.92f) GlassRose else if (capFraction >= 0.8f) GlassAmber else GlassCyan,
-                                endColor = if (capFraction >= 0.92f) GlassRose else GlassViolet
+                                startColor = if (capFraction >= 0.92f) glass.accentRose else if (capFraction >= 0.8f) glass.accentAmber else glass.accentCyan,
+                                endColor = if (capFraction >= 0.92f) glass.accentRose else glass.accentViolet
                             )
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(
@@ -743,13 +737,14 @@ private fun TorrentRowCard(
     onResume: () -> Unit,
     onRemove: () -> Unit
 ) {
+    val glass = LocalLiquidGlassPalette.current
     val state = torrent.stateEnum
     val badgeColor = when (state) {
-        TorrentState.COMPLETED -> GlassEmerald
-        TorrentState.DOWNLOADING -> GlassCyan
-        TorrentState.UPLOADING -> GlassMagenta
-        TorrentState.PAUSED_CAP, TorrentState.ERROR -> GlassRose
-        else -> GlassAmber
+        TorrentState.COMPLETED -> glass.accentEmerald
+        TorrentState.DOWNLOADING -> glass.accentCyan
+        TorrentState.UPLOADING -> glass.accentMagenta
+        TorrentState.PAUSED_CAP, TorrentState.ERROR -> glass.accentRose
+        else -> glass.accentAmber
     }
     val hasLedger = ledgerEntries.isNotEmpty()
     val ledgerTotalCount = ledgerEntries.size
@@ -778,24 +773,24 @@ private fun TorrentRowCard(
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(torrent.name, style = MaterialTheme.typography.titleSmall, color = GlassTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(torrent.name, style = MaterialTheme.typography.titleSmall, color = glass.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         text = "$targetLabel • ETA ${formatEta(torrent.etaSeconds)} • R ${String.format(Locale.US, "%.2f", torrent.shareRatio)}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = GlassTextSecondary,
+                        color = glass.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (torrent.category.isNotBlank()) {
-                        GlassBadge("#${torrent.category}", GlassMagenta)
+                        GlassBadge("#${torrent.category}", glass.accentMagenta)
                     } else if (torrent.engineProfileEnum == TorrentEngineProfile.TRADITIONAL) {
-                        GlassBadge("TRAD", GlassViolet)
+                        GlassBadge("TRAD", glass.accentViolet)
                     } else if (torrent.fastestFirst) {
-                        GlassBadge("SRTF", GlassEmerald)
+                        GlassBadge("SRTF", glass.accentEmerald)
                     } else {
-                        GlassBadge("1× SEQ", GlassCyan)
+                        GlassBadge("1× SEQ", glass.accentCyan)
                     }
                     val badgeLabel = if (state == TorrentState.COMPLETED && !torrent.downloadToCloud) {
                         "DONE"
@@ -804,12 +799,12 @@ private fun TorrentRowCard(
                     }
                     GlassBadge(badgeLabel, badgeColor)
                     IconButton(onClick = onOpenMenu, modifier = Modifier.testTag("torrent_menu_${torrent.id}")) {
-                        Icon(Icons.Filled.MoreVert, contentDescription = "Torrent actions", tint = GlassTextSecondary)
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Torrent actions", tint = glass.textSecondary)
                     }
                 }
             }
             if (isStalledRecovering) {
-                GlassBadge("Stalled — Auto-restarting...", GlassAmber)
+                GlassBadge("Stalled — Auto-restarting...", glass.accentAmber)
             }
             // Dual persistent progress bars (DL + UL)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -817,18 +812,18 @@ private fun TorrentRowCard(
                     val dlCountLabel = if (metrics != null && metrics.totalEligibleFiles > 0) {
                         "DL ${metrics.downloadedFiles}/${metrics.totalEligibleFiles}"
                     } else "DL"
-                    Text(dlCountLabel, style = MaterialTheme.typography.labelSmall, color = GlassTextSecondary)
+                    Text(dlCountLabel, style = MaterialTheme.typography.labelSmall, color = glass.textSecondary)
                     Text(
                         text = "${String.format(Locale.US, "%.1f", dlFraction * 100f)}% • ${formatBytes(metrics?.downloadedBytes ?: torrent.downloadedBytes)} / ${formatBytes(metrics?.totalEligibleBytes ?: torrent.totalBytes)}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = GlassCyan
+                        color = glass.accentCyan
                     )
                 }
                 GlowingProgressBar(
                     progress = dlFraction,
                     height = 6.dp,
-                    startColor = GlassCyan,
-                    endColor = GlassEmerald
+                    startColor = glass.accentCyan,
+                    endColor = glass.accentEmerald
                 )
             }
             if (torrent.downloadToCloud) {
@@ -839,18 +834,18 @@ private fun TorrentRowCard(
                         } else if (hasLedger) {
                             "UL $ledgerUploadedCount/$ledgerTotalCount verified"
                         } else "UL"
-                        Text(ulCountLabel, style = MaterialTheme.typography.labelSmall, color = GlassTextSecondary)
+                        Text(ulCountLabel, style = MaterialTheme.typography.labelSmall, color = glass.textSecondary)
                         Text(
                             text = "${String.format(Locale.US, "%.1f", ulFraction * 100f)}% • ${formatBytes(metrics?.uploadedBytes ?: ledgerUploadedBytes)} / ${formatBytes(metrics?.totalEligibleBytes ?: ledgerTotalBytes)}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = GlassMagenta
+                            color = glass.accentMagenta
                         )
                     }
                     GlowingProgressBar(
                         progress = ulFraction,
                         height = 6.dp,
-                        startColor = GlassViolet,
-                        endColor = GlassMagenta
+                        startColor = glass.accentViolet,
+                        endColor = glass.accentMagenta
                     )
                 }
             }
@@ -879,25 +874,25 @@ private fun TorrentRowCard(
                 Text(
                     text = activeInfo,
                     style = MaterialTheme.typography.labelSmall,
-                    color = GlassTextSecondary,
+                    color = glass.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (torrent.downloadSpeedBps > 0L) {
-                        Text("↓ ${formatSpeed(torrent.downloadSpeedBps)}", style = MaterialTheme.typography.labelSmall, color = GlassCyan, modifier = Modifier.padding(end = 4.dp))
+                        Text("↓ ${formatSpeed(torrent.downloadSpeedBps)}", style = MaterialTheme.typography.labelSmall, color = glass.accentCyan, modifier = Modifier.padding(end = 4.dp))
                     }
                     if (state in listOf(TorrentState.PAUSED, TorrentState.PAUSED_CAP, TorrentState.ERROR)) {
-                        IconButton(onClick = onResume) { Icon(Icons.Filled.PlayArrow, contentDescription = "Resume", tint = GlassEmerald) }
+                        IconButton(onClick = onResume) { Icon(Icons.Filled.PlayArrow, contentDescription = "Resume", tint = glass.accentEmerald) }
                     } else if (state != TorrentState.COMPLETED) {
-                        IconButton(onClick = onPause) { Icon(Icons.Filled.Pause, contentDescription = "Pause", tint = GlassAmber) }
+                        IconButton(onClick = onPause) { Icon(Icons.Filled.Pause, contentDescription = "Pause", tint = glass.accentAmber) }
                     }
-                    IconButton(onClick = onRemove) { Icon(Icons.Filled.DeleteOutline, contentDescription = "Remove", tint = GlassRose) }
+                    IconButton(onClick = onRemove) { Icon(Icons.Filled.DeleteOutline, contentDescription = "Remove", tint = glass.accentRose) }
                 }
             }
             if (torrent.errorMessage.isNotBlank() && state != TorrentState.PAUSED_CAP) {
-                Text(torrent.errorMessage, style = MaterialTheme.typography.bodySmall, color = GlassRose)
+                Text(torrent.errorMessage, style = MaterialTheme.typography.bodySmall, color = glass.accentRose)
             }
         }
     }

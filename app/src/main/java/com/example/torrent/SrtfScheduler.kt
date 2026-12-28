@@ -42,11 +42,12 @@ data class SrtfScheduleResult(
  * - Ranks `.ass` / `.srt` subtitles LAST (never skipped) when `downloadSubtitlesLast = true`.
  * - Blocks files `> 3.95 GB` (`Priority.IGNORE`) before downloading when targeting TeraBox.
  * - Excludes quarantined files (`uploadFailures >= 3`) from jamming the active window.
- * - Adaptive window size:
- *     - Sandbox < 35% + large MKV (>= 1 GB) -> 2x MKV PARALLEL
- *     - Sandbox < 50% + small (< 1 GB)      -> up to 3x PARALLEL
- *     - Sandbox 35%-49% + large MKV         -> 1x CONVEYOR
- *     - Sandbox >= 50%                      -> 1x CONVEYOR
+ * - Adaptive window size (see [computeAdaptiveWindow]):
+ *     - Sandbox < 55% + small (< 1 GB)      -> up to min(4, userWindow) (4x PARALLEL)
+ *     - Sandbox < 55% + large MKV (>= 1 GB) -> up to min(2, userWindow) (2x MKV PARALLEL)
+ *     - Sandbox 55%-79%                     -> up to min(2, userWindow) (2x TIGHTEN)
+ *     - Sandbox 80%-91%                     -> 1x CONVEYOR
+ *     - Sandbox >= 92%                      -> 1x DRAINING
  * - Anti-stall rotation penalizes files stuck at 0 B/s for 15s while peers/seeders exist.
  */
 class SrtfScheduler {

@@ -42,7 +42,6 @@ import com.example.protocol.PathUtils
 import com.example.protocol.TeraBoxCloudProvider
 import com.example.protocol.guessMimeType
 import com.example.remote.RemoteControlServer
-import com.example.workers.GlobalUploadCoordinator
 import com.example.workers.TorrentFileUploadWorker
 import com.example.workers.UploadScheduler
 import androidx.room.withTransaction
@@ -88,6 +87,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Full-featured BitTorrent engine & Sliding-Window Cloud Pipeline powered by libtorrent4j.
@@ -104,7 +104,8 @@ class TorrentCloudService : Service() {
         }
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + crashHandler)
-    private val engineLock = Any()
+    private val engineLock: Any
+        get() = sessionLock
     private lateinit var app: AirMountApp
     private lateinit var profile: DeviceProfile
     private var session: SessionManager? = null
@@ -127,7 +128,16 @@ class TorrentCloudService : Service() {
     private val srtfScheduler = SrtfScheduler()
     private val traditionalScheduler = TraditionalScheduler
     private val lastTraditionalSigByTorrent = ConcurrentHashMap<String, Int>()
+    private val lastTraditionalActiveIndicesByTorrent = ConcurrentHashMap<String, Set<Int>>()
+    private val lastTraditionalTierByTorrent = ConcurrentHashMap<String, String>()
+    private val lastAdaptiveLogMsByTorrent = ConcurrentHashMap<String, Long>()
+    private val lastFileSelectionLogMsByTorrent = ConcurrentHashMap<String, Long>()
+    private val lastStorageBlockedLogMsByTorrent = ConcurrentHashMap<String, Long>()
+    private val lastCompletionDeferLogMs = ConcurrentHashMap<String, Long>()
+    private var lastSandboxPressureLogMs = 0L
+    private var lastSandboxPressureSummary = ""
     private val profileHandoverMutex = Mutex()
+    private val profileHandoverGeneration = AtomicLong(0L)
     private val fileCompletionLocks = ConcurrentHashMap<String, Mutex>()
     @Volatile
     private var explicitProfileSwitchRequested = false
@@ -299,7 +309,7 @@ class TorrentCloudService : Service() {
         // Android 11+ requires startForeground() immediately (<5s) after startForegroundService()
         // before any slow disk, logger, or database initialization.
         createNotificationChannel()
-        startForegroundCompat("UK Uploader 2 Engine", "${profile.tier.label} • Ready")
+        startForegroundCompat("AirDrive Lite Engine", "${profile.tier.label} • Ready")
         AppEventLogger.init(this)
         BlackBoxLogger.init(this)
         DownloadSpeedLogger.init(this)
@@ -366,6 +376,10 @@ class TorrentCloudService : Service() {
             }
             ACTION_APPLY_PRIORITIES -> intent.getStringExtra(EXTRA_TORRENT_ID)?.let { id -> scope.launch { applyFilePriorities(id) } }
             ACTION_APPLY_LIMITS -> scope.launch { applySpeedLimits(force = true) }
+            ACTION_APPLY_STORAGE_POLICY -> scope.launch {
+                val prefs = app.preferencesRepository.preferences.first()
+                applyStoragePolicyNow(prefs)
+            }
             ACTION_APPLY_NETWORK_SETTINGS -> scope.launch {
                 val prefs = app.preferencesRepository.preferences.first()
                 applyNetworkAndSpeedSettings(prefs, force = true)
@@ -1015,7 +1029,7 @@ class TorrentCloudService : Service() {
     }
 
     private suspend fun applySpeedLimits(force: Boolean = false) {
-        val mgr = session ?: return
+        val mgr = synchronized(engineLock) { session } ?: return
         val prefs = app.preferencesRepository.preferences.first()
         val activeProfile = _activeEngineProfile.value
         val useAlt = prefs.altModeEnabled || isAltScheduleActiveNow(prefs)
@@ -1048,7 +1062,14 @@ class TorrentCloudService : Service() {
         pack.setInteger(settings_pack.int_types.active_limit.swigValue(), tradActiveLimit)
         pack.setInteger(settings_pack.int_types.active_downloads.swigValue(), tradActiveDownloads)
         if (activeProfile == TorrentEngineProfile.TRADITIONAL) {
-            val targetGlobalConn = minOf(prefs.traditionalMaxGlobalConnections, memoryController.currentLimit.coerceAtLeast(prefs.traditionalMaxGlobalConnections.coerceAtMost(profile.connectionsLimit * 2)))
+            val targetGlobalConn = if (memoryController.isReduced) {
+                minOf(prefs.traditionalMaxGlobalConnections, memoryController.currentLimit)
+            } else {
+                minOf(
+                    prefs.traditionalMaxGlobalConnections,
+                    memoryController.currentLimit.coerceAtLeast(prefs.traditionalMaxGlobalConnections.coerceAtMost(profile.connectionsLimit * 2))
+                )
+            }
             pack.setInteger(settings_pack.int_types.connections_limit.swigValue(), targetGlobalConn)
             lastAppliedConnLimit = targetGlobalConn
         } else if (profileChanged) {
@@ -1358,7 +1379,7 @@ class TorrentCloudService : Service() {
     private suspend fun startTorrentById(id: String) {
         val t = app.database.torrentDao().getById(id) ?: return
         val prefs = app.preferencesRepository.preferences.first()
-        val mgr = session ?: ensureEngineStarted(prefs)
+        val mgr = synchronized(engineLock) { session } ?: ensureEngineStarted(prefs)
         if (!engineReady || mgr == null) {
             app.database.torrentDao().updateState(id, TorrentState.ERROR.name, engineError ?: "Engine not ready")
             return
@@ -1385,7 +1406,7 @@ class TorrentCloudService : Service() {
         runCatching {
             val activeProfile = _activeEngineProfile.value
             val useSeqFlag = if (activeProfile == TorrentEngineProfile.TRADITIONAL) {
-                app.preferencesRepository.preferences.first().traditionalPieceSelectionEnum.usesSequentialFlag
+                prefs.traditionalPieceSelectionEnum.usesSequentialFlag
             } else {
                 t.sequential
             }
@@ -1395,13 +1416,13 @@ class TorrentCloudService : Service() {
                 val uriBytes: ByteArray? = when {
                     cachedFile.exists() && cachedFile.length() in 1L..MAX_TORRENT_FILE_BYTES -> cachedFile.readBytes()
                     cachedFile.exists() && cachedFile.length() > MAX_TORRENT_FILE_BYTES ->
-                        throw IllegalStateException(".torrent file is too large (over 16 MB).")
+                        throw IllegalStateException(".torrent file is too large (over 25 MB).")
                     t.magnetOrUri.startsWith("file://", true) -> {
                         val f = Uri.parse(t.magnetOrUri).path?.let { File(it) }
                         when {
                             f == null || !f.exists() || f.length() <= 0L -> null
                             f.length() > MAX_TORRENT_FILE_BYTES ->
-                                throw IllegalStateException(".torrent file is too large (over 16 MB).")
+                                throw IllegalStateException(".torrent file is too large (over 25 MB).")
                             else -> f.readBytes()
                         }
                     }
@@ -1416,7 +1437,8 @@ class TorrentCloudService : Service() {
                     val persistedFile = if (cachedFile.exists() && cachedFile.length() > 0L) cachedFile
                         else TorrentFileStorage.writeCachedBytes(applicationContext, t.id, uriBytes)
                     val ti = TorrentInfo(uriBytes)
-                    val hash = ti.infoHash().toHex().lowercase()
+                    val hash = TorrentIdentityHelper.extractSupportedV1Hash(ti)
+                        ?: throw IllegalStateException("Pure BitTorrent v2 (.torrent without SHA-1 v1 hash) is not yet supported.")
                     val persistedUri = persistedFile?.toURI()?.toString() ?: t.magnetOrUri
                     app.database.torrentDao().upsert(
                         t.copy(
@@ -1451,7 +1473,13 @@ class TorrentCloudService : Service() {
                         mgr.download(magnetUri, saveDir, flags)
                         findHandleUnsafe(hash)?.let {
                             TorrentTrackers.boostHandle(it)
-                            if (t.sequential) it.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                            val wantSeq = if (_activeEngineProfile.value == TorrentEngineProfile.TRADITIONAL) {
+                                prefs.traditionalPieceSelectionEnum.usesSequentialFlag
+                            } else {
+                                t.sequential
+                            }
+                            if (wantSeq) it.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                            else it.unsetFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
                         }
                     }
                 } else {
@@ -1462,11 +1490,12 @@ class TorrentCloudService : Service() {
             } else if (TorrentTrackers.isRemoteTorrentUrl(t.magnetOrUri)) {
                 val bytes = TorrentTrackers.downloadRemoteTorrent(t.magnetOrUri)
                 if (bytes.size.toLong() > MAX_TORRENT_FILE_BYTES) {
-                    throw IllegalStateException("Remote .torrent file is too large (over 16 MB).")
+                    throw IllegalStateException("Remote .torrent file is too large (over 25 MB).")
                 }
                 val persistedFile = TorrentFileStorage.writeCachedBytes(applicationContext, t.id, bytes)
                 val ti = TorrentInfo(bytes)
-                val hash = ti.infoHash().toHex().lowercase()
+                val hash = TorrentIdentityHelper.extractSupportedV1Hash(ti)
+                    ?: throw IllegalStateException("Pure BitTorrent v2 (.torrent without SHA-1 v1 hash) is not yet supported.")
                 val persistedUri = persistedFile?.toURI()?.toString() ?: t.magnetOrUri
                 app.database.torrentDao().upsert(
                     t.copy(
@@ -1497,7 +1526,13 @@ class TorrentCloudService : Service() {
                         findHandleUnsafe(hash)?.let { h ->
                             runCatching {
                                 TorrentTrackers.boostHandle(h)
-                                if (t.sequential) h.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                                val wantSeq = if (_activeEngineProfile.value == TorrentEngineProfile.TRADITIONAL) {
+                                    prefs.traditionalPieceSelectionEnum.usesSequentialFlag
+                                } else {
+                                    t.sequential
+                                }
+                                if (wantSeq) h.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                                else h.unsetFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
                                 if (!t.forceStarted) h.setFlags(TorrentFlags.AUTO_MANAGED)
                                 h.resume()
                             }
@@ -1509,7 +1544,13 @@ class TorrentCloudService : Service() {
                         if (hash.length == 40) {
                             findHandleUnsafe(hash)?.let {
                                 TorrentTrackers.boostHandle(it)
-                                if (t.sequential) it.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                                val wantSeq = if (_activeEngineProfile.value == TorrentEngineProfile.TRADITIONAL) {
+                                    prefs.traditionalPieceSelectionEnum.usesSequentialFlag
+                                } else {
+                                    t.sequential
+                                }
+                                if (wantSeq) it.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                                else it.unsetFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
                             }
                         }
                     }
@@ -1691,6 +1732,13 @@ class TorrentCloudService : Service() {
         queuedTransferIds.keys.removeIf { it.startsWith(prefix) }
         seedingStoppedTorrentIds.remove(id)
         srtfScheduler.clearTorrent(id)
+        lastTraditionalSigByTorrent.remove(id)
+        lastTraditionalActiveIndicesByTorrent.remove(id)
+        lastTraditionalTierByTorrent.remove(id)
+        lastAdaptiveLogMsByTorrent.remove(id)
+        lastFileSelectionLogMsByTorrent.remove(id)
+        fileCompletionLocks.keys.removeIf { it.startsWith(prefix) }
+        lastCompletionDeferLogMs.keys.removeIf { it.startsWith(prefix) }
         runCatching { File(resumeDataDir, "$id.fastresume").delete() }
         runCatching { File(resumeDataDir, "$id.fastresume.tmp").delete() }
         runCatching { File(resumeDataDir, "$id.fastresume.bak").delete() }
@@ -1704,13 +1752,21 @@ class TorrentCloudService : Service() {
         val t = app.database.torrentDao().getById(torrentId) ?: return
         srtfScheduler.invalidatePriorityCache(torrentId)
         lastTraditionalSigByTorrent.remove(torrentId)
+        lastTraditionalTierByTorrent.remove(torrentId)
         val prefs = app.preferencesRepository.preferences.first()
         val snap = snapshotStatus(t.infoHash) ?: return
         if (snap.hasMetadata) {
             val sandboxBytes = computeSandboxBytes()
             val fillRatio = if (lastCapBytes > 0L) (sandboxBytes.toFloat() / lastCapBytes.toFloat()).coerceIn(0f, 1f) else 0f
             if (_activeEngineProfile.value == TorrentEngineProfile.TRADITIONAL) {
-                applyTraditionalPrioritiesForTorrent(t = t, prefs = prefs, force = true)
+                applyTraditionalPrioritiesForTorrent(
+                    t = t,
+                    prefs = prefs,
+                    force = true,
+                    sandboxFillRatio = fillRatio,
+                    isLargeCapActive = lastLargeCapActive,
+                    dlSpeedBps = snap.downloadRate
+                )
             } else {
                 runSrtfTickForTorrent(
                     t = t,
@@ -1875,11 +1931,16 @@ class TorrentCloudService : Service() {
             app.preferencesRepository.setPendingTorrentEngineProfile(target.name)
             val prefs = app.preferencesRepository.preferences.first()
 
+            // Advance handover generation so any in-flight priority computation from the old profile is ignored
+            profileHandoverGeneration.incrementAndGet()
+
             // Invalidate opposite scheduler caches so fresh priorities apply immediately
             val torrents = app.database.torrentDao().getAllSync()
             for (t in torrents) {
                 srtfScheduler.invalidatePriorityCache(t.id)
                 lastTraditionalSigByTorrent.remove(t.id)
+                lastTraditionalTierByTorrent.remove(t.id)
+                lastStorageBlockedLogMsByTorrent.remove(t.id)
             }
 
             // Apply live priorities & piece-selection flags WITHOUT pausing/stopping/removing torrents
@@ -1930,7 +1991,14 @@ class TorrentCloudService : Service() {
             val snap = snapshotStatus(t.infoHash) ?: continue
             if (!snap.hasMetadata) continue
             if (target == TorrentEngineProfile.TRADITIONAL) {
-                applyTraditionalPrioritiesForTorrent(t = t, prefs = prefs, force = true)
+                applyTraditionalPrioritiesForTorrent(
+                    t = t,
+                    prefs = prefs,
+                    force = true,
+                    sandboxFillRatio = fillRatio,
+                    isLargeCapActive = lastLargeCapActive,
+                    dlSpeedBps = snap.downloadRate
+                )
             } else {
                 // Restore Sequential flag & SRTF window live on the existing TorrentHandle
                 synchronized(engineLock) {
@@ -1959,8 +2027,12 @@ class TorrentCloudService : Service() {
     private suspend fun applyTraditionalPrioritiesForTorrent(
         t: TorrentEntity,
         prefs: AppPreferences,
-        force: Boolean = false
+        force: Boolean = false,
+        sandboxFillRatio: Float? = null,
+        isLargeCapActive: Boolean = lastLargeCapActive,
+        dlSpeedBps: Long? = null
     ) {
+        val expectedGen = profileHandoverGeneration.get()
         val dbFiles = app.database.torrentFileDao().getForTorrentSync(t.id)
         if (dbFiles.isEmpty()) return
         val targetDrive = if (t.downloadToCloud && t.targetDriveId.isNotBlank()) {
@@ -1968,16 +2040,53 @@ class TorrentCloudService : Service() {
         } else null
         val isTeraBox = targetDrive?.protocolEnum == com.example.data.DriveProtocol.TERABOX
         val uploadedLedgerIndices = app.database.torrentTaskLedgerDao().getUploadedIndices(t.infoHash.lowercase()).toSet()
+        val liveSnap = if (dlSpeedBps == null) snapshotStatus(t.infoHash) else null
+        val effectiveDlSpeed = dlSpeedBps ?: liveSnap?.downloadRate ?: 0L
+        val currentSandboxBytes = computeSandboxBytes()
+        val freeDiskBytes = runCatching { applicationContext.filesDir.usableSpace }.getOrDefault(Long.MAX_VALUE)
+        val hasCompletedUploadBacklog = t.downloadToCloud && dbFiles.any {
+            !it.isEffectivePadding &&
+                it.priorityEnum != TorrentFilePriority.SKIP &&
+                !it.localDeleted &&
+                (it.isDownloadDoneOrLater || (it.sizeBytes > 0L && it.downloadedBytes >= it.sizeBytes))
+        }
+        val capFillRatio = sandboxFillRatio ?: run {
+            if (lastCapBytes > 0L) (currentSandboxBytes.toFloat() / lastCapBytes.toFloat()).coerceIn(0f, 1f) else 0f
+        }
+        val effectiveCapForBudget = if (lastCapBytes > 0L) {
+            lastCapBytes
+        } else {
+            prefs.torrentSandboxCapMb.toLong() * 1024L * 1024L
+        }
+        val availableBudgetBytes = if (t.downloadToCloud && effectiveCapForBudget > 0L) {
+            TraditionalScheduler.computeAvailableBudgetBytes(
+                capBytes = effectiveCapForBudget,
+                sandboxBytes = currentSandboxBytes,
+                freeDiskBytes = freeDiskBytes,
+                minFreeReserveBytes = profile.minFreeReserveBytes,
+                pendingPieceWriteBytes = profile.maxQueuedDiskBytes.toLong()
+            )
+        } else null
+        // Elevate perceived fill ratio if physical disk space nears minFreeReserveBytes
+        val diskFillRatio = if (freeDiskBytes == Long.MAX_VALUE || effectiveCapForBudget <= 0L) {
+            0f
+        } else {
+            val usableBudget = (freeDiskBytes - profile.minFreeReserveBytes).coerceAtLeast(0L)
+            (1f - (usableBudget.toFloat() / effectiveCapForBudget.toFloat())).coerceIn(0f, 1f)
+        }
+        val resolvedFillRatio = maxOf(capFillRatio, diskFillRatio)
         val fileProg = synchronized(engineLock) {
             findHandleUnsafe(t.infoHash)?.let { h ->
                 runCatching { h.fileProgress() }.getOrNull()
             }
         }
+        if (expectedGen != profileHandoverGeneration.get()) return
         val mergedFiles = if (fileProg == null) dbFiles else dbFiles.map { f ->
             val liveBytes = if (f.fileIndex in fileProg.indices) maxOf(f.downloadedBytes, fileProg[f.fileIndex]) else f.downloadedBytes
             if (liveBytes != f.downloadedBytes) f.copy(downloadedBytes = liveBytes) else f
         }
 
+        val previousActive = lastTraditionalActiveIndicesByTorrent[t.id] ?: emptySet()
         val plan = traditionalScheduler.plan(
             files = mergedFiles,
             uploadedLedgerIndices = uploadedLedgerIndices,
@@ -1986,10 +2095,32 @@ class TorrentCloudService : Service() {
                 pieceSelection = prefs.traditionalPieceSelectionEnum,
                 downloadToCloud = t.downloadToCloud,
                 targetIsTeraBox = isTeraBox,
-                skipSidecarMetadata = prefs.skipSidecarMetadata
-            )
+                skipSidecarMetadata = prefs.skipSidecarMetadata,
+                isLargeCapActive = isLargeCapActive,
+                sandboxFillRatio = resolvedFillRatio,
+                adaptivePolicy = prefs.traditionalAdaptivePolicy,
+                availableBudgetBytes = availableBudgetBytes,
+                hasCompletedUploadBacklog = hasCompletedUploadBacklog
+            ),
+            previousActiveIndices = previousActive
         )
+        if (expectedGen != profileHandoverGeneration.get()) return
+        lastTraditionalActiveIndicesByTorrent[t.id] = plan.activeFileIndices
 
+        val nowMs = System.currentTimeMillis()
+        if (plan.storageBlocked) {
+            val lastBlockedLog = lastStorageBlockedLogMsByTorrent[t.id] ?: 0L
+            if (nowMs - lastBlockedLog >= 30_000L) {
+                lastStorageBlockedLogMsByTorrent[t.id] = nowMs
+                AppEventLogger.warn(
+                    EventCategory.SANDBOX_PRESSURE,
+                    "${t.name}: ${plan.storageBlockedReason}"
+                )
+            }
+            if (hasCompletedUploadBacklog && t.stateEnum != TorrentState.PAUSED_CAP) {
+                app.database.torrentDao().updateState(t.id, TorrentState.PAUSED_CAP.name, STATUS_WAITING_FOR_UPLOAD_BUFFER)
+            }
+        }
         val prevSig = lastTraditionalSigByTorrent[t.id]
         if (force || prevSig != plan.prioritySignature) {
             lastTraditionalSigByTorrent[t.id] = plan.prioritySignature
@@ -2004,14 +2135,60 @@ class TorrentCloudService : Service() {
             }
             AppEventLogger.info(
                 EventCategory.TRADITIONAL_ENGINE,
-                "${t.name}: active=${plan.activeFileIndices.size}/${plan.eligibleRemainingCount} files, ignored=${plan.ignoredFileIndices.size}, mode=${if (plan.useSequentialFlag) "SEQ" else "RAREST_FIRST"}"
+                "${t.name}: prioritized=${plan.activeFileIndices.size}/${plan.eligibleRemainingCount} files (limit=${if (plan.effectiveMaxFiles == 0) "ALL" else plan.effectiveMaxFiles}), ignored=${plan.ignoredFileIndices.size}, mode=${if (plan.useSequentialFlag) "SEQ" else "RAREST_FIRST"}"
             )
         }
 
-        val modeText = if (plan.useSequentialFlag) "TRADITIONAL • SEQ" else "TRADITIONAL • RAREST-FIRST"
+        // Throttled [ADAPTIVE_SCHEDULER] telemetry
+        val tierKey = "${plan.adaptiveActive}:${plan.pressureTier.name}:${plan.effectiveMaxFiles}:${plan.configuredMaxFiles}:${plan.storageBlocked}"
+        val prevTierKey = lastTraditionalTierByTorrent[t.id]
+        val lastAdaptLog = lastAdaptiveLogMsByTorrent[t.id] ?: 0L
+        if (prevTierKey != tierKey || (plan.adaptiveActive && nowMs - lastAdaptLog >= 30_000L)) {
+            lastTraditionalTierByTorrent[t.id] = tierKey
+            lastAdaptiveLogMsByTorrent[t.id] = nowMs
+            AppEventLogger.info(
+                EventCategory.ADAPTIVE_SCHEDULER,
+                "${t.name}: ${plan.selectionReason} (active=${plan.activeFileIndices.size}/${plan.eligibleRemainingCount}, cfg=${if (plan.configuredMaxFiles == 0) "ALL" else plan.configuredMaxFiles}, eff=${if (plan.effectiveMaxFiles == 0) "ALL" else plan.effectiveMaxFiles})"
+            )
+        }
+
+        // Throttled [FILE_SELECTION] telemetry when active set changes
+        if (plan.selectionChanged && previousActive != plan.activeFileIndices) {
+            val lastSelLog = lastFileSelectionLogMsByTorrent[t.id] ?: 0L
+            if (nowMs - lastSelLog >= 10_000L) {
+                lastFileSelectionLogMsByTorrent[t.id] = nowMs
+                val addedPreview = plan.addedActiveIndices.sorted().take(6).joinToString(",")
+                val removedPreview = plan.deselectedActiveIndices.sorted().take(6).joinToString(",")
+                AppEventLogger.info(
+                    EventCategory.FILE_SELECTION,
+                    "${t.name}: active=[${plan.activeFileIndices.size}] +[${plan.addedActiveIndices.size}:$addedPreview] -[${plan.deselectedActiveIndices.size}:$removedPreview] (${plan.selectionReason})"
+                )
+            }
+        }
+
+        val activeDownloadLabel = when (plan.activeFileIndices.size) {
+            0 -> ""
+            1 -> {
+                val onlyIdx = plan.activeFileIndices.first()
+                mergedFiles.firstOrNull { it.fileIndex == onlyIdx }?.fileName ?: "1 prioritized file"
+            }
+            else -> "${plan.activeFileIndices.size} prioritized files"
+        }
+        val activeEtaSeconds = TraditionalScheduler.calculateEtaSeconds(
+            remainingBytes = plan.remainingActiveBytes,
+            downloadSpeedBps = effectiveDlSpeed
+        )
+        val modeText = when {
+            plan.adaptiveActive && plan.pressureTier != TraditionalScheduler.PressureTier.NORMAL ->
+                "TRAD • ADAPTIVE ${plan.effectiveMaxFiles}F"
+            plan.useSequentialFlag -> "TRADITIONAL • SEQ"
+            else -> "TRADITIONAL • RAREST-FIRST"
+        }
         emitConveyorStatus {
             it.copy(
-                activeDownloadName = if (plan.activeFileIndices.size > 1) "${plan.activeFileIndices.size} files simultaneously" else it.activeDownloadName,
+                activeDownloadName = activeDownloadLabel,
+                activeDownloadSpeedBps = effectiveDlSpeed,
+                activeDownloadEtaSeconds = activeEtaSeconds,
                 modeLabel = if (ramGuardApplied) "RAM GUARD" else modeText
             )
         }
@@ -2224,13 +2401,33 @@ class TorrentCloudService : Service() {
         if (existingId != null) return existingId
         val drive = app.database.driveDao().getById(t.targetDriveId) ?: return null
         if (!drive.isMounted || drive.readOnly) return null
-        val transferId = UUID.randomUUID().toString()
-        val prev = queuedTransferIds.putIfAbsent(dbFile.id, transferId)
-        if (prev != null) return prev
         val remotePath = resolveTorrentRemotePath(t, dbFile)
+        val deterministicId = if (t.infoHash.length == 40) {
+            "tor_tx_${t.infoHash.lowercase()}_${dbFile.fileIndex}"
+        } else {
+            UUID.randomUUID().toString()
+        }
+        val existingById = app.database.transferDao().getById(deterministicId)
+        val existingLegacy = existingById ?: app.database.transferDao().findLatestActiveOrCompletedByTarget(drive.id, remotePath)?.takeIf {
+            TorrentIdentityHelper.isMatchingTorrentTransfer(
+                existing = it,
+                expectedTransferId = deterministicId,
+                expectedSourcePath = localFile.absolutePath,
+                expectedTargetDriveId = drive.id,
+                expectedTargetPath = remotePath,
+                expectedSizeBytes = localFile.length().coerceAtLeast(dbFile.sizeBytes),
+                expectedFileIndex = dbFile.fileIndex
+            )
+        }
+        if (existingLegacy != null) {
+            queuedTransferIds[dbFile.id] = existingLegacy.id
+            return existingLegacy.id
+        }
+        val prev = queuedTransferIds.putIfAbsent(dbFile.id, deterministicId)
+        if (prev != null) return prev
         app.database.transferDao().upsert(
             TransferEntity(
-                id = transferId,
+                id = deterministicId,
                 fileName = dbFile.fileName,
                 type = TransferType.UPLOAD.name,
                 status = TransferStatus.QUEUED.name,
@@ -2243,8 +2440,8 @@ class TorrentCloudService : Service() {
                 totalBytes = localFile.length().coerceAtLeast(dbFile.sizeBytes)
             )
         )
-        app.database.transferDao().deleteDuplicateFailures(drive.id, remotePath, transferId)
-        return transferId
+        app.database.transferDao().deleteDuplicateFailures(drive.id, remotePath, deterministicId)
+        return deterministicId
     }
 
     private suspend fun handleTorrentFinished(hash: String) {
@@ -2277,132 +2474,208 @@ class TorrentCloudService : Service() {
     private suspend fun handleFileCompleted(hash: String, fileIndex: Int) {
         val t = app.database.torrentDao().getByHash(hash) ?: return
         val fileRowId = "${t.id}::$fileIndex"
-        val dbFile = app.database.torrentFileDao().getById(fileRowId) ?: return
-        if (dbFile.isEffectivePadding) return
+        val fileLock = fileCompletionLocks.getOrPut(fileRowId) { Mutex() }
+        fileLock.withLock {
+            val dbFile = app.database.torrentFileDao().getById(fileRowId) ?: return@withLock
+            if (dbFile.isEffectivePadding || dbFile.priorityEnum == TorrentFilePriority.SKIP) return@withLock
 
-        // Persist exact downloaded size and lock Priority.IGNORE immediately so this file never re-downloads
-        app.database.torrentFileDao().updateProgress(fileRowId, dbFile.sizeBytes)
-        if (!dbFile.isDownloadDoneOrLater) {
-            app.database.torrentFileDao().updateStage(fileRowId, FileLifecycleStage.DOWNLOAD_COMPLETE.name)
-        }
-        synchronized(engineLock) {
-            findHandleUnsafe(hash)?.let { h ->
-                runCatching {
-                    h.filePriority(fileIndex, Priority.IGNORE)
-                    h.saveResumeData()
+            // Idempotency guard: already uploaded / remote-verified files must never re-enqueue.
+            if (dbFile.cloudUploaded || dbFile.isUploadVerifiedOrLater) {
+                synchronized(engineLock) {
+                    findHandleUnsafe(hash)?.let { h ->
+                        runCatching { h.filePriority(fileIndex, Priority.IGNORE) }
+                    }
                 }
+                return@withLock
             }
-        }
 
-        // Direct-to-Device mode keeps files locally!
-        if (!t.downloadToCloud) {
-            app.database.torrentFileDao().updateStage(fileRowId, FileLifecycleStage.COMPLETED.name)
-            val allActive = app.database.torrentFileDao().getForTorrentSync(t.id)
-                .filter { !it.isEffectivePadding && it.priorityEnum != TorrentFilePriority.SKIP }
-            if (allActive.isNotEmpty() && allActive.all { it.isDownloadDoneOrLater }) {
-                val prefs = app.preferencesRepository.preferences.first()
-                val snap = snapshotStatus(hash)
-                val shareRatio = if (snap != null && snap.totalDone > 0L) {
-                    snap.totalPayloadUpload.toFloat() / snap.totalDone.toFloat()
-                } else 0f
-                val shouldStop = _activeEngineProfile.value != TorrentEngineProfile.TRADITIONAL ||
-                    TraditionalScheduler.shouldStopSeedingAfterComplete(
-                        behavior = prefs.traditionalSeedingBehaviorEnum,
-                        shareRatio = shareRatio,
-                        ratioLimit = prefs.traditionalSeedRatioLimit
+            // CRITICAL ORDERING: Verify physical file existence, length, and handle completion
+            // BEFORE committing DOWNLOAD_COMPLETE or locking Priority.IGNORE. If disk flush is
+            // still pending, leave incomplete so the periodic completion ticker retries cleanly.
+            val localFile = File(t.saveDir, dbFile.relativePath)
+            val actualLen = if (localFile.exists()) localFile.length() else -1L
+            val physicallyComplete = TraditionalScheduler.isPhysicallyComplete(
+                exists = localFile.exists(),
+                actualLengthBytes = actualLen,
+                expectedSizeBytes = dbFile.sizeBytes
+            )
+            val handleBytes = synchronized(engineLock) {
+                findHandleUnsafe(hash)?.let { h ->
+                    runCatching {
+                        val prog = h.fileProgress()
+                        if (fileIndex in prog.indices) prog[fileIndex] else -1L
+                    }.getOrDefault(-1L)
+                } ?: -1L
+            }
+            val handleComplete = dbFile.sizeBytes == 0L || handleBytes < 0L || handleBytes >= dbFile.sizeBytes
+            if (!physicallyComplete || !handleComplete) {
+                val nowMs = System.currentTimeMillis()
+                val lastDefer = lastCompletionDeferLogMs[fileRowId] ?: 0L
+                if (nowMs - lastDefer >= 15_000L) {
+                    lastCompletionDeferLogMs[fileRowId] = nowMs
+                    AppEventLogger.warn(
+                        EventCategory.FILE_COMPLETION,
+                        "Deferred #$fileIndex (${dbFile.fileName}): exists=${localFile.exists()}, disk=${actualLen}/${dbFile.sizeBytes}, handle=${handleBytes}"
                     )
-                if (shouldStop) {
-                    pauseSeedingForCloudTorrent(t, hash)
                 }
-                app.database.torrentDao().updateState(t.id, TorrentState.COMPLETED.name)
-                DownloadSpeedLogger.recordEvent(
-                    torrentName = t.name,
-                    note = "COMPLETED",
-                    downloadedBytes = t.downloadedBytes,
-                    totalBytes = t.totalBytes
-                )
+                return@withLock
             }
-            return
-        }
+            lastCompletionDeferLogMs.remove(fileRowId)
 
-        // If all wanted files are now downloaded, immediately stop seeding to release file locks
-        val wantedNow = app.database.torrentFileDao().getForTorrentSync(t.id)
-            .filter { !it.isEffectivePadding && it.priorityEnum != TorrentFilePriority.SKIP }
-        if (wantedNow.isNotEmpty() && wantedNow.all { it.isDownloadDoneOrLater }) {
-            pauseSeedingForCloudTorrent(t, hash)
-        }
-
-        val localFile = File(t.saveDir, dbFile.relativePath)
-        if (!localFile.exists() || (localFile.length() == 0L && dbFile.sizeBytes > 0L)) return
-        val drive = app.database.driveDao().getById(t.targetDriveId) ?: return
-        if (!drive.isMounted || drive.readOnly) return
-        if (dbFile.cloudUploaded || dbFile.quarantined || dbFile.remoteConflict || dbFile.priorityEnum == TorrentFilePriority.SKIP) return
-
-        val prefs = app.preferencesRepository.preferences.first()
-        profileHandoverMutex.withLock {
-            if (_activeEngineProfile.value == TorrentEngineProfile.TRADITIONAL) {
-                // Traditional mode: let TraditionalScheduler own priorities; all eligible unfinished files keep downloading concurrently.
-                applyTraditionalPrioritiesForTorrent(t = t, prefs = prefs)
-                AppEventLogger.info(
-                    EventCategory.FILE_COMPLETION,
-                    "Traditional completed #${fileIndex} (${dbFile.fileName}); queuing immediate upload while remaining files download"
-                )
-            } else {
-                // IMMEDIATELY advance Priority.DEFAULT to the next eligible DISCOVERED file in strict
-                // sequential fileIndex order so torrent downloading NEVER pauses while files upload.
-                val allAfterDone = app.database.torrentFileDao().getForTorrentSync(t.id)
-                    .sortedBy { it.fileIndex }
-                val nextSequentialFile = allAfterDone.firstOrNull { f ->
-                    f.fileIndex != fileIndex &&
-                        !f.isEffectivePadding &&
-                        !f.isDownloadDoneOrLater &&
-                        !f.isUploadVerifiedOrLater &&
-                        !f.quarantined &&
-                        !f.remoteConflict &&
-                        f.priorityEnum != TorrentFilePriority.SKIP &&
-                        (!t.downloadToCloud || f.sizeBytes <= TeraBoxCloudProvider.MAX_SINGLE_FILE_BYTES)
+            // Commit progress & DOWNLOAD_COMPLETE atomically before setting Priority.IGNORE.
+            val transitionedToComplete = app.database.withTransaction {
+                val fresh = app.database.torrentFileDao().getById(fileRowId) ?: return@withTransaction false
+                if (fresh.cloudUploaded || fresh.isUploadVerifiedOrLater) return@withTransaction false
+                app.database.torrentFileDao().updateProgress(fileRowId, fresh.sizeBytes)
+                if (!fresh.isDownloadDoneOrLater) {
+                    app.database.torrentFileDao().updateStage(fileRowId, FileLifecycleStage.DOWNLOAD_COMPLETE.name)
                 }
-                if (nextSequentialFile != null) {
-                    app.database.torrentFileDao().updateStage(nextSequentialFile.id, FileLifecycleStage.DOWNLOADING.name)
-                    synchronized(engineLock) {
-                        findHandleUnsafe(hash)?.let { h ->
-                            runCatching {
-                                h.filePriority(nextSequentialFile.fileIndex, Priority.DEFAULT)
-                                h.resume()
+                true
+            }
+            if (!transitionedToComplete) return@withLock
+
+            synchronized(engineLock) {
+                findHandleUnsafe(hash)?.let { h ->
+                    runCatching {
+                        h.filePriority(fileIndex, Priority.IGNORE)
+                        h.saveResumeData()
+                    }
+                }
+            }
+
+            // Direct-to-Device mode keeps files locally!
+            if (!t.downloadToCloud) {
+                app.database.torrentFileDao().updateStage(fileRowId, FileLifecycleStage.COMPLETED.name)
+                val allActive = app.database.torrentFileDao().getForTorrentSync(t.id)
+                    .filter { !it.isEffectivePadding && it.priorityEnum != TorrentFilePriority.SKIP }
+                if (allActive.isNotEmpty() && allActive.all { it.isDownloadDoneOrLater }) {
+                    val prefs = app.preferencesRepository.preferences.first()
+                    val snap = snapshotStatus(hash)
+                    val shareRatio = if (snap != null && snap.totalDone > 0L) {
+                        snap.totalPayloadUpload.toFloat() / snap.totalDone.toFloat()
+                    } else 0f
+                    val shouldStop = _activeEngineProfile.value != TorrentEngineProfile.TRADITIONAL ||
+                        TraditionalScheduler.shouldStopSeedingAfterComplete(
+                            behavior = prefs.traditionalSeedingBehaviorEnum,
+                            shareRatio = shareRatio,
+                            ratioLimit = prefs.traditionalSeedRatioLimit
+                        )
+                    if (shouldStop) {
+                        pauseSeedingForCloudTorrent(t, hash)
+                    }
+                    app.database.torrentDao().updateState(t.id, TorrentState.COMPLETED.name)
+                    DownloadSpeedLogger.recordEvent(
+                        torrentName = t.name,
+                        note = "COMPLETED",
+                        downloadedBytes = t.downloadedBytes,
+                        totalBytes = t.totalBytes
+                    )
+                }
+                return@withLock
+            }
+
+            // If all wanted files are now downloaded, immediately stop seeding to release file locks
+            val wantedNow = app.database.torrentFileDao().getForTorrentSync(t.id)
+                .filter { !it.isEffectivePadding && it.priorityEnum != TorrentFilePriority.SKIP }
+            if (wantedNow.isNotEmpty() && wantedNow.all { it.isDownloadDoneOrLater }) {
+                pauseSeedingForCloudTorrent(t, hash)
+            }
+
+            val drive = app.database.driveDao().getById(t.targetDriveId)
+            if (drive == null || !drive.isMounted || drive.readOnly) {
+                AppEventLogger.warn(
+                    EventCategory.UPLOAD_SCHEDULER,
+                    "Skipped enqueue #$fileIndex (${dbFile.fileName}): drive=${drive?.name ?: "missing"} mounted=${drive?.isMounted} readOnly=${drive?.readOnly}"
+                )
+                return@withLock
+            }
+            if (dbFile.quarantined || dbFile.remoteConflict) {
+                AppEventLogger.warn(
+                    EventCategory.UPLOAD_SCHEDULER,
+                    "Skipped enqueue #$fileIndex (${dbFile.fileName}): quarantined=${dbFile.quarantined} conflict=${dbFile.remoteConflict}"
+                )
+                return@withLock
+            }
+
+            val prefs = app.preferencesRepository.preferences.first()
+            profileHandoverMutex.withLock {
+                if (_activeEngineProfile.value == TorrentEngineProfile.TRADITIONAL) {
+                    applyTraditionalPrioritiesForTorrent(t = t, prefs = prefs)
+                    AppEventLogger.info(
+                        EventCategory.FILE_COMPLETION,
+                        "Traditional completed #$fileIndex (${dbFile.fileName}, ${actualLen}B verified); queuing immediate upload"
+                    )
+                } else {
+                    // IMMEDIATELY advance Priority.DEFAULT to the next eligible DISCOVERED file in strict
+                    // sequential fileIndex order so torrent downloading NEVER pauses while files upload.
+                    val allAfterDone = app.database.torrentFileDao().getForTorrentSync(t.id)
+                        .sortedBy { it.fileIndex }
+                    val nextSequentialFile = allAfterDone.firstOrNull { f ->
+                        f.fileIndex != fileIndex &&
+                            !f.isEffectivePadding &&
+                            !f.isDownloadDoneOrLater &&
+                            !f.isUploadVerifiedOrLater &&
+                            !f.quarantined &&
+                            !f.remoteConflict &&
+                            f.priorityEnum != TorrentFilePriority.SKIP &&
+                            (!t.downloadToCloud || f.sizeBytes <= TeraBoxCloudProvider.MAX_SINGLE_FILE_BYTES)
+                    }
+                    if (nextSequentialFile != null) {
+                        app.database.torrentFileDao().updateStage(nextSequentialFile.id, FileLifecycleStage.DOWNLOADING.name)
+                        synchronized(engineLock) {
+                            findHandleUnsafe(hash)?.let { h ->
+                                runCatching {
+                                    h.filePriority(nextSequentialFile.fileIndex, Priority.DEFAULT)
+                                    h.resume()
+                                }
                             }
                         }
+                        BlackBoxLogger.logFileOp("ADVANCE_SEQ_DL", nextSequentialFile.fileName, "index=${nextSequentialFile.fileIndex} decoupled from upload of #$fileIndex")
                     }
-                    BlackBoxLogger.logFileOp("ADVANCE_SEQ_DL", nextSequentialFile.fileName, "index=${nextSequentialFile.fileIndex} decoupled from upload of #$fileIndex")
+                    AppEventLogger.info(
+                        EventCategory.FILE_COMPLETION,
+                        "Sequential completed #$fileIndex (${dbFile.fileName}); queuing upload and advancing active window"
+                    )
                 }
-                AppEventLogger.info(
-                    EventCategory.FILE_COMPLETION,
-                    "Sequential completed #${fileIndex} (${dbFile.fileName}); queuing upload and advancing active window"
-                )
             }
-        }
 
-        // Transition DOWNLOAD_COMPLETE -> UPLOAD_QUEUED and immediately notify UploadScheduler
-        // (unique WorkManager work upload_${infoHash}_${fileIndex}, ExistingWorkPolicy.KEEP).
-        val queuedTransferId = ensureTransferQueued(t, dbFile, localFile) ?: return
-        val remotePath = resolveTorrentRemotePath(t, dbFile)
-        app.database.torrentFileDao().updateStage(fileRowId, FileLifecycleStage.UPLOAD_QUEUED.name)
-        app.database.torrentDao().updateState(t.id, TorrentState.UPLOADING.name, "")
-        UploadScheduler.onFileReadyForUpload(
-            context = applicationContext,
-            infoHash = hash,
-            fileIndex = fileIndex,
-            torrentId = t.id,
-            transferId = queuedTransferId,
-            driveId = drive.id,
-            remotePath = remotePath,
-            localPath = localFile.absolutePath,
-            requiresWifi = prefs.wifiOnlyRemote
-        )
-        AppEventLogger.info(
-            EventCategory.UPLOAD_SCHEDULER,
-            "Enqueued ${dbFile.fileName} -> $remotePath"
-        )
-        BlackBoxLogger.logFileOp("ENQUEUE_UNIQUE_UPLOAD", remotePath, "work=${TorrentFileUploadWorker.uniqueWorkName(hash, fileIndex)}")
+            // Transition DOWNLOAD_COMPLETE -> UPLOAD_QUEUED and immediately notify UploadScheduler
+            // (unique WorkManager work upload_${infoHash}_${fileIndex}, ExistingWorkPolicy.KEEP).
+            val freshBeforeEnqueue = app.database.torrentFileDao().getById(fileRowId) ?: return@withLock
+            if (freshBeforeEnqueue.cloudUploaded || freshBeforeEnqueue.isUploadVerifiedOrLater) return@withLock
+            val queuedTransferId = ensureTransferQueued(t, freshBeforeEnqueue, localFile)
+            if (queuedTransferId == null) {
+                AppEventLogger.warn(
+                    EventCategory.UPLOAD_SCHEDULER,
+                    "Queue creation returned null for #$fileIndex (${dbFile.fileName})"
+                )
+                return@withLock
+            }
+            val remotePath = resolveTorrentRemotePath(t, freshBeforeEnqueue)
+            if (freshBeforeEnqueue.stageEnum == FileLifecycleStage.DOWNLOAD_COMPLETE ||
+                freshBeforeEnqueue.stageEnum == FileLifecycleStage.DISCOVERED ||
+                freshBeforeEnqueue.stageEnum == FileLifecycleStage.DOWNLOADING
+            ) {
+                app.database.torrentFileDao().updateStage(fileRowId, FileLifecycleStage.UPLOAD_QUEUED.name)
+            }
+            app.database.torrentDao().updateState(t.id, TorrentState.UPLOADING.name, "")
+            UploadScheduler.onFileReadyForUpload(
+                context = applicationContext,
+                infoHash = hash,
+                fileIndex = fileIndex,
+                torrentId = t.id,
+                transferId = queuedTransferId,
+                driveId = drive.id,
+                remotePath = remotePath,
+                localPath = localFile.absolutePath,
+                requiresWifi = prefs.wifiOnlyRemote
+            )
+            AppEventLogger.info(
+                EventCategory.UPLOAD_SCHEDULER,
+                "Enqueued ${dbFile.fileName} -> $remotePath"
+            )
+            BlackBoxLogger.logFileOp("ENQUEUE_UNIQUE_UPLOAD", remotePath, "work=${TorrentFileUploadWorker.uniqueWorkName(hash, fileIndex)}")
+        }
     }
 
     private suspend fun handleWorkerVerified(torrentId: String) {
@@ -2550,23 +2823,31 @@ class TorrentCloudService : Service() {
                 it.totalBytes > LARGE_TORRENT_THRESHOLD_BYTES &&
                 it.stateEnum !in listOf(TorrentState.COMPLETED, TorrentState.ERROR, TorrentState.PAUSED)
         }
-        val userCapBytes = prefs.torrentSandboxCapMb.toLong() * 1024L * 1024L
-        val thresholds = computeEffectiveBufferThresholds(
-            hasLargeCloudTorrent = hasLargeCloudTorrent,
-            userCapBytes = userCapBytes,
-            freeDiskBytes = freeDiskBytes,
-            sandboxBytes = sandboxBytes,
-            minFreeReserveBytes = profile.minFreeReserveBytes
+        val selectedRemainingBytes = computeSelectedRemainingBytes(torrents)
+        val totalPhoneStorageBytes = runCatching {
+            android.os.StatFs(applicationContext.filesDir.absolutePath).totalBytes
+        }.getOrDefault(profile.totalStorageBytes)
+        val storageSnapshot = SandboxStoragePolicy.computeSnapshot(
+            mode = prefs.sandboxLimitModeEnum,
+            manualLimitMb = prefs.torrentSandboxCapMb,
+            totalPhoneStorageBytes = totalPhoneStorageBytes,
+            availablePhysicalStorageBytes = freeDiskBytes,
+            currentSandboxUsageBytes = sandboxBytes,
+            protectedReserveBytes = profile.minFreeReserveBytes,
+            pendingPieceWriteBytes = profile.maxQueuedDiskBytes.toLong(),
+            selectedRemainingBytes = selectedRemainingBytes,
+            hasLargeCloudTorrent = hasLargeCloudTorrent
         )
-        val capBytes = thresholds.capBytes
-        val pauseThreshold = thresholds.pauseThreshold
-        val resumeThreshold = thresholds.resumeThreshold
-        val isLargeCapActive = thresholds.isLargeTorrentCapActive
+        _sandboxStorageSnapshot.value = storageSnapshot
+        val capBytes = storageSnapshot.effectiveLimitBytes
+        val pauseThreshold = storageSnapshot.pauseThresholdBytes
+        val resumeThreshold = storageSnapshot.resumeThresholdBytes
+        val isLargeCapActive = storageSnapshot.isLargeTorrentCapActive
         lastCapBytes = capBytes
         lastPauseThresholdBytes = pauseThreshold
         lastResumeThresholdBytes = resumeThreshold
         lastLargeCapActive = isLargeCapActive
-        val fillRatio = if (capBytes > 0L) (sandboxBytes.toFloat() / capBytes.toFloat()).coerceIn(0f, 1f) else 0f
+        val fillRatio = storageSnapshot.utilizationRatio
         _sandboxUsedBytes.value = sandboxBytes
 
         val wasCap = pausedForCap
@@ -2588,10 +2869,24 @@ class TorrentCloudService : Service() {
         if (pausedForCap && !wasCap) {
             val capLabelMb = capBytes / (1024L * 1024L)
             val reason = if (isLargeCapActive) "2 GB large-torrent buffer full" else "Sandbox reached 92% cap"
-            AppEventLogger.warn(EventCategory.STORAGE, "$reason (${sandboxBytes / (1024L * 1024L)} / $capLabelMb MB) — $STATUS_WAITING_FOR_UPLOAD_BUFFER")
+            AppEventLogger.warn(EventCategory.SANDBOX_PRESSURE, "$reason (${sandboxBytes / (1024L * 1024L)} / $capLabelMb MB, free=${freeDiskBytes / (1024L * 1024L)} MB) — $STATUS_WAITING_FOR_UPLOAD_BUFFER")
             DownloadSpeedLogger.recordEvent(torrentName = "Sandbox (buffer wait)", note = "PAUSED")
         } else if (!pausedForCap && wasCap && sandboxBytes <= resumeThreshold) {
-            AppEventLogger.info(EventCategory.STORAGE, "Upload buffer freed space (${sandboxBytes / (1024L * 1024L)} MB) — resuming sequential downloads")
+            AppEventLogger.info(EventCategory.SANDBOX_PRESSURE, "Upload buffer freed space (${sandboxBytes / (1024L * 1024L)} MB, free=${freeDiskBytes / (1024L * 1024L)} MB) — resuming downloads")
+        } else {
+            val pressurePct = (fillRatio * 100f).toInt()
+            val summary = "${pressurePct / 10 * 10}%:${isLargeCapActive}:$anyBacklogForBuffer:$criticallyLowDisk"
+            val nowPressureMs = System.currentTimeMillis()
+            if (pressurePct >= 60 && (summary != lastSandboxPressureSummary || nowPressureMs - lastSandboxPressureLogMs >= 30_000L)) {
+                lastSandboxPressureSummary = summary
+                lastSandboxPressureLogMs = nowPressureMs
+                val capLabelMb = capBytes / (1024L * 1024L)
+                val backlogNote = if (anyBacklogForBuffer) "backlog=yes" else "backlog=0 (draining active file)"
+                AppEventLogger.info(
+                    EventCategory.SANDBOX_PRESSURE,
+                    "sandbox=${sandboxBytes / (1024L * 1024L)}/$capLabelMb MB (${pressurePct}%), free=${freeDiskBytes / (1024L * 1024L)} MB, $backlogNote, lowDisk=$criticallyLowDisk"
+                )
+            }
         }
 
         // Always hold PARTIAL_WAKE_LOCK and WIFI_MODE_FULL_HIGH_PERF while any download, upload, PC remote server, or 24/7 mode is active
@@ -2688,7 +2983,13 @@ class TorrentCloudService : Service() {
                     app.database.torrentDao().updateState(t.id, TorrentState.PAUSED_CAP.name, STATUS_WAITING_FOR_UPLOAD_BUFFER)
                     TorrentState.PAUSED_CAP
                 }
-                t.stateEnum == TorrentState.PAUSED_CAP && !criticallyLowDisk && (!pausedTorrentsForUploadRam || uploadingKeys.isEmpty()) && (!t.downloadToCloud || sandboxBytes <= resumeThreshold || (isLargeCapActive && !hasTorrentBacklog)) -> {
+                t.stateEnum == TorrentState.PAUSED_CAP &&
+                    SandboxStoragePolicy.canResumeFromPausedCap(
+                        snapshot = storageSnapshot,
+                        criticallyLowDisk = criticallyLowDisk,
+                        hasRamHold = pausedTorrentsForUploadRam && uploadingKeys.isNotEmpty(),
+                        freeDiskBytesAvailable = freeDiskBytes
+                    ) -> {
                     synchronized(engineLock) { findHandleUnsafe(hash)?.let { runCatching { it.resume() } } }
                     app.database.torrentDao().updateState(t.id, TorrentState.DOWNLOADING.name, "")
                     TorrentState.DOWNLOADING
@@ -2757,7 +3058,13 @@ class TorrentCloudService : Service() {
             if (doHeavyWork && !lowRamNow && snap.hasMetadata && nextState !in listOf(TorrentState.PAUSED, TorrentState.PAUSED_CAP, TorrentState.COMPLETED, TorrentState.ERROR)) {
                 profileHandoverMutex.withLock {
                     if (_activeEngineProfile.value == TorrentEngineProfile.TRADITIONAL) {
-                        applyTraditionalPrioritiesForTorrent(t = t, prefs = prefs)
+                        applyTraditionalPrioritiesForTorrent(
+                            t = t,
+                            prefs = prefs,
+                            sandboxFillRatio = fillRatio,
+                            isLargeCapActive = isLargeCapActive,
+                            dlSpeedBps = dl
+                        )
                     } else {
                         runSrtfTickForTorrent(
                             t = t,
@@ -2774,6 +3081,10 @@ class TorrentCloudService : Service() {
             } else if (nextState == TorrentState.COMPLETED) {
                 srtfScheduler.clearTorrent(t.id)
                 lastTraditionalSigByTorrent.remove(t.id)
+                lastTraditionalActiveIndicesByTorrent.remove(t.id)
+                lastTraditionalTierByTorrent.remove(t.id)
+                lastAdaptiveLogMsByTorrent.remove(t.id)
+                lastFileSelectionLogMsByTorrent.remove(t.id)
             }
         }
         if (trackerSnapshot != null) {
@@ -2985,8 +3296,8 @@ class TorrentCloudService : Service() {
         if (unfinishedIndices.isEmpty()) return false
         return synchronized(engineLock) {
             runCatching {
-                val h = findHandleUnsafe(hash) ?: return@runCatching false
-                val ti = h.torrentFile() ?: return@runCatching false
+                val h = findHandleUnsafe(hash) ?: return@runCatching true // Fail-safe: handle offline
+                val ti = h.torrentFile() ?: return@runCatching true // Fail-safe: metadata unavailable
                 val fs = ti.files()
                 val fSize = fs.fileSize(fileIndex)
                 if (fSize <= 0L) return@runCatching false
@@ -3001,7 +3312,7 @@ class TorrentCloudService : Service() {
                     val oLast = fs.mapFile(other, (otherSize - 1L).coerceAtLeast(0L), 1).piece()
                     firstPiece <= oLast && oFirst <= lastPiece
                 }
-            }.getOrDefault(false)
+            }.getOrDefault(true) // Fail-safe: defer deletion if piece overlap check throws
         }
     }
 
@@ -3011,6 +3322,8 @@ class TorrentCloudService : Service() {
             .filter { !it.cloudUploaded && !it.quarantined && it.priorityEnum != TorrentFilePriority.SKIP && it.downloadedBytes < it.sizeBytes }
             .map { it.fileIndex }
             .toSet()
+        var freedBytes = 0L
+        var deletedCount = 0
         for (f in all) {
             if (!f.cloudUploaded || f.localDeleted) continue
             val localFile = File(t.saveDir, f.relativePath)
@@ -3019,6 +3332,7 @@ class TorrentCloudService : Service() {
                 continue
             }
             if (!sharesPieceWithUnfinishedUnsafe(hash, f.fileIndex, unfinishedIndices)) {
+                val fileSize = localFile.length()
                 synchronized(engineLock) {
                     findHandleUnsafe(hash)?.let { h ->
                         runCatching {
@@ -3028,6 +3342,8 @@ class TorrentCloudService : Service() {
                     }
                 }
                 if (localFile.delete() || !localFile.exists()) {
+                    freedBytes += fileSize
+                    deletedCount++
                     lastSandboxScanMs = 0L
                     if (t.saveDir.isNotBlank()) {
                         pruneEmptySubfolders(localFile, File(t.saveDir))
@@ -3044,34 +3360,134 @@ class TorrentCloudService : Service() {
                 }
             }
         }
+        if (deletedCount > 0) {
+            val freedMb = freedBytes / (1024L * 1024L)
+            AppEventLogger.info(
+                EventCategory.SAFE_DELETE,
+                "${t.name}: deleted $deletedCount verified file(s), freed ${freedMb} MB"
+            )
+            AppEventLogger.info(
+                EventCategory.SANDBOX_PRESSURE,
+                "${t.name}: reclaimed ${freedMb} MB after remote verification"
+            )
+        }
+    }
+
+    private suspend fun computeSelectedRemainingBytes(torrents: List<TorrentEntity>): Long {
+        var total = 0L
+        for (t in torrents) {
+            if (!t.downloadToCloud || t.stateEnum in listOf(TorrentState.COMPLETED, TorrentState.ERROR, TorrentState.PAUSED)) {
+                continue
+            }
+            val files = app.database.torrentFileDao().getForTorrentSync(t.id)
+            for (f in files) {
+                if (f.isEffectivePadding || f.priorityEnum == TorrentFilePriority.SKIP || f.cloudUploaded || f.localDeleted) continue
+                val rem = (f.sizeBytes - f.downloadedBytes).coerceAtLeast(0L)
+                total += rem
+            }
+        }
+        return total
+    }
+
+    private suspend fun applyStoragePolicyNow(prefs: AppPreferences) {
+        val sandboxBytes = computeSandboxBytes()
+        val freeDiskBytes = runCatching { applicationContext.filesDir.usableSpace }.getOrDefault(Long.MAX_VALUE)
+        val totalPhoneStorageBytes = runCatching {
+            android.os.StatFs(applicationContext.filesDir.absolutePath).totalBytes
+        }.getOrDefault(profile.totalStorageBytes)
+        val torrents = app.database.torrentDao().getAllSync()
+        val hasLargeCloudTorrent = torrents.any {
+            it.downloadToCloud &&
+                it.totalBytes > LARGE_TORRENT_THRESHOLD_BYTES &&
+                it.stateEnum !in listOf(TorrentState.COMPLETED, TorrentState.ERROR, TorrentState.PAUSED)
+        }
+        val selectedRemainingBytes = computeSelectedRemainingBytes(torrents)
+        val snapshot = SandboxStoragePolicy.computeSnapshot(
+            mode = prefs.sandboxLimitModeEnum,
+            manualLimitMb = prefs.torrentSandboxCapMb,
+            totalPhoneStorageBytes = totalPhoneStorageBytes,
+            availablePhysicalStorageBytes = freeDiskBytes,
+            currentSandboxUsageBytes = sandboxBytes,
+            protectedReserveBytes = profile.minFreeReserveBytes,
+            pendingPieceWriteBytes = profile.maxQueuedDiskBytes.toLong(),
+            selectedRemainingBytes = selectedRemainingBytes,
+            hasLargeCloudTorrent = hasLargeCloudTorrent
+        )
+        _sandboxStorageSnapshot.value = snapshot
+        lastCapBytes = snapshot.effectiveLimitBytes
+        lastPauseThresholdBytes = snapshot.pauseThresholdBytes
+        lastResumeThresholdBytes = snapshot.resumeThresholdBytes
+        lastLargeCapActive = snapshot.isLargeTorrentCapActive
+        pausedForCap = snapshot.currentSandboxUsageBytes >= snapshot.pauseThresholdBytes && snapshot.pauseThresholdBytes > 0L
+        emitConveyorStatus(force = true) {
+            it.copy(
+                sandboxUsedBytes = sandboxBytes,
+                sandboxCapBytes = snapshot.effectiveLimitBytes
+            )
+        }
+        // Increasing the limit allows safe resume immediately; decreasing never deletes or truncates files.
+        instantResumeIfSpaceAvailable(sandboxBytes)
+        AppEventLogger.info(
+            EventCategory.SANDBOX_STORAGE,
+            "Policy applied: mode=${snapshot.mode.name}, configured=${SandboxStoragePolicy.formatGb(snapshot.configuredLimitBytes)}, effective=${SandboxStoragePolicy.formatGb(snapshot.effectiveLimitBytes)}, remaining=${SandboxStoragePolicy.formatGb(snapshot.remainingSandboxCapacityBytes)}"
+        )
     }
 
     private suspend fun instantResumeIfSpaceAvailable(sandboxBytes: Long): Int {
         if (pausedForLowDisk) return 0
-        val paused = app.database.torrentDao().getAllSync().filter { it.stateEnum == TorrentState.PAUSED_CAP }
-        if (paused.isEmpty()) {
-            if (sandboxBytes <= lastResumeThresholdBytes) pausedForCap = false
+        val prefs = app.preferencesRepository.preferences.first()
+        val freeDiskBytes = runCatching { applicationContext.filesDir.usableSpace }.getOrDefault(Long.MAX_VALUE)
+        val totalPhoneStorageBytes = runCatching {
+            android.os.StatFs(applicationContext.filesDir.absolutePath).totalBytes
+        }.getOrDefault(profile.totalStorageBytes)
+        val torrents = app.database.torrentDao().getAllSync()
+        val hasLargeCloudTorrent = torrents.any {
+            it.downloadToCloud &&
+                it.totalBytes > LARGE_TORRENT_THRESHOLD_BYTES &&
+                it.stateEnum !in listOf(TorrentState.COMPLETED, TorrentState.ERROR, TorrentState.PAUSED)
+        }
+        val snapshot = SandboxStoragePolicy.computeSnapshot(
+            mode = prefs.sandboxLimitModeEnum,
+            manualLimitMb = prefs.torrentSandboxCapMb,
+            totalPhoneStorageBytes = totalPhoneStorageBytes,
+            availablePhysicalStorageBytes = freeDiskBytes,
+            currentSandboxUsageBytes = sandboxBytes,
+            protectedReserveBytes = profile.minFreeReserveBytes,
+            pendingPieceWriteBytes = profile.maxQueuedDiskBytes.toLong(),
+            selectedRemainingBytes = computeSelectedRemainingBytes(torrents),
+            hasLargeCloudTorrent = hasLargeCloudTorrent
+        )
+        _sandboxStorageSnapshot.value = snapshot
+        lastCapBytes = snapshot.effectiveLimitBytes
+        lastPauseThresholdBytes = snapshot.pauseThresholdBytes
+        lastResumeThresholdBytes = snapshot.resumeThresholdBytes
+        lastLargeCapActive = snapshot.isLargeTorrentCapActive
+
+        val paused = torrents.filter { it.stateEnum == TorrentState.PAUSED_CAP }
+        val canResume = SandboxStoragePolicy.canResumeFromPausedCap(
+            snapshot = snapshot,
+            criticallyLowDisk = pausedForLowDisk,
+            hasRamHold = pausedTorrentsForUploadRam && uploadingKeys.isNotEmpty(),
+            freeDiskBytesAvailable = freeDiskBytes
+        )
+        if (!canResume) {
             return 0
         }
-        val resumeByBytes = sandboxBytes <= lastResumeThresholdBytes
+        pausedForCap = false
+        if (paused.isEmpty()) return 0
         var resumedCount = 0
         for (t in paused) {
-            val hasBacklog = if (lastLargeCapActive && t.downloadToCloud) {
-                app.database.torrentFileDao().getForTorrentSync(t.id).any {
-                    !it.isEffectivePadding && it.priorityEnum != TorrentFilePriority.SKIP &&
-                        !it.localDeleted && (it.isDownloadDoneOrLater || (it.sizeBytes > 0L && it.downloadedBytes >= it.sizeBytes))
-                }
-            } else true
-            if (resumeByBytes || (lastLargeCapActive && !hasBacklog)) {
-                synchronized(engineLock) { findHandleUnsafe(t.infoHash)?.let { runCatching { it.resume() } } }
-                app.database.torrentDao().updateState(t.id, TorrentState.DOWNLOADING.name, "")
-                resumedCount++
-            }
+            synchronized(engineLock) { findHandleUnsafe(t.infoHash)?.let { runCatching { it.resume() } } }
+            app.database.torrentDao().updateState(t.id, TorrentState.DOWNLOADING.name, "")
+            resumedCount++
         }
-        if (resumeByBytes) pausedForCap = false
         if (resumedCount > 0) {
-            val thresholdMb = lastResumeThresholdBytes / (1024L * 1024L)
-            AppEventLogger.info(EventCategory.STORAGE, "Upload buffer cleared (<= $thresholdMb MB) — instant resumed $resumedCount torrent(s)")
+            val thresholdMb = snapshot.resumeThresholdBytes / (1024L * 1024L)
+            val currentMb = sandboxBytes / (1024L * 1024L)
+            AppEventLogger.info(
+                EventCategory.SANDBOX_PRESSURE,
+                "Buffer recovered (${currentMb} MB, resume<=${thresholdMb} MB, free=${freeDiskBytes / (1024L * 1024L)} MB) — resumed $resumedCount torrent(s)"
+            )
         }
         return resumedCount
     }
@@ -3291,7 +3707,7 @@ class TorrentCloudService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(CHANNEL_ID, "UK Uploader 2 Torrent Engine", NotificationManager.IMPORTANCE_LOW)
+            val channel = NotificationChannel(CHANNEL_ID, "AirDrive Lite Torrent Engine", NotificationManager.IMPORTANCE_LOW)
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
     }
@@ -3528,13 +3944,11 @@ class TorrentCloudService : Service() {
     companion object {
         const val CHANNEL_ID = "airmount_torrent_cloud"
         const val NOTIF_ID = 4401
-        private const val MAX_TORRENT_FILE_BYTES = 16L * 1024L * 1024L
-        private const val IMMEDIATE_DELETE_MIN_BYTES = 5L * 1024L * 1024L
+        private const val MAX_TORRENT_FILE_BYTES = 25L * 1024L * 1024L
         private const val FAST_RESUME_INTERVAL_MS = 30_000L
         private const val MAX_UPLOAD_STRIKES = 3
         private const val IDLE_ENGINE_SHUTDOWN_MS = 30_000L
         private const val UI_STATUS_THROTTLE_MS = 2_000L
-        private const val WATCHDOG_INTERVAL_MS = 30_000L
         private const val WATCHDOG_POLL_INTERVAL_MS = 5_000L
         private const val STALL_THRESHOLD_MS = 150_000L
         private const val MIN_PROGRESS_DELTA_BYTES = 1024L
@@ -3558,12 +3972,14 @@ class TorrentCloudService : Service() {
             userCapBytes: Long,
             freeDiskBytes: Long,
             sandboxBytes: Long,
-            minFreeReserveBytes: Long
+            minFreeReserveBytes: Long,
+            manualOverrideLargeCap: Boolean = false
         ): BufferThresholds {
             val dynamicCapBytes = if (freeDiskBytes == Long.MAX_VALUE) userCapBytes
             else (freeDiskBytes + sandboxBytes - minFreeReserveBytes).coerceAtLeast(1024L * 1024L * 1024L)
             val baseCap = minOf(userCapBytes, dynamicCapBytes)
-            return if (hasLargeCloudTorrent && baseCap > LARGE_TORRENT_MAX_BUFFER_BYTES) {
+            val enforceDefaultLargeCap = hasLargeCloudTorrent && !manualOverrideLargeCap
+            return if (enforceDefaultLargeCap && baseCap > LARGE_TORRENT_MAX_BUFFER_BYTES) {
                 BufferThresholds(
                     capBytes = LARGE_TORRENT_MAX_BUFFER_BYTES,
                     pauseThreshold = LARGE_TORRENT_MAX_BUFFER_BYTES,
@@ -3571,11 +3987,11 @@ class TorrentCloudService : Service() {
                     isLargeTorrentCapActive = true
                 )
             } else {
-                val effectiveCap = if (hasLargeCloudTorrent) minOf(baseCap, LARGE_TORRENT_MAX_BUFFER_BYTES) else baseCap
+                val effectiveCap = if (enforceDefaultLargeCap) minOf(baseCap, LARGE_TORRENT_MAX_BUFFER_BYTES) else baseCap
                 BufferThresholds(
                     capBytes = effectiveCap,
                     pauseThreshold = if (hasLargeCloudTorrent) effectiveCap else (effectiveCap * 0.92).toLong(),
-                    resumeThreshold = if (hasLargeCloudTorrent) {
+                    resumeThreshold = if (enforceDefaultLargeCap) {
                         minOf(LARGE_TORRENT_RESUME_BUFFER_BYTES, (effectiveCap * 0.80).toLong())
                     } else {
                         (effectiveCap * 0.80).toLong()
@@ -3605,6 +4021,7 @@ class TorrentCloudService : Service() {
         const val ACTION_ADD_TRACKER = "com.example.torrent.ADD_TRACKER"
         const val ACTION_BOOST_TRACKERS = "com.example.torrent.BOOST_TRACKERS"
         const val ACTION_APPLY_LIMITS = "com.example.torrent.APPLY_LIMITS"
+        const val ACTION_APPLY_STORAGE_POLICY = "com.example.torrent.APPLY_STORAGE_POLICY"
         const val ACTION_APPLY_NETWORK_SETTINGS = "com.example.torrent.APPLY_NETWORK_SETTINGS"
         const val ACTION_RELOAD_IP_FILTER = "com.example.torrent.RELOAD_IP_FILTER"
         const val ACTION_FORCE_START = "com.example.torrent.FORCE_START"
@@ -3627,6 +4044,7 @@ class TorrentCloudService : Service() {
         const val ACTION_SWITCH_PROFILE = "com.example.torrent.SWITCH_PROFILE"
         const val ACTION_STOP_SERVICE = "com.example.torrent.STOP"
 
+        internal val sessionLock = Any()
         @Volatile
         var isServiceRunning: Boolean = false
         @Volatile
@@ -3662,6 +4080,9 @@ class TorrentCloudService : Service() {
 
         private val _sandboxUsedBytes = MutableStateFlow(0L)
         val sandboxUsedBytes: StateFlow<Long> = _sandboxUsedBytes.asStateFlow()
+
+        private val _sandboxStorageSnapshot = MutableStateFlow(SandboxStorageSnapshot())
+        val sandboxStorageSnapshot: StateFlow<SandboxStorageSnapshot> = _sandboxStorageSnapshot.asStateFlow()
 
         private val _serviceStatus = MutableStateFlow("Idle")
         val serviceStatus: StateFlow<String> = _serviceStatus.asStateFlow()
@@ -3706,7 +4127,7 @@ class TorrentCloudService : Service() {
         private val _altLimitsActive = MutableStateFlow(false)
         val altLimitsActive: StateFlow<Boolean> = _altLimitsActive.asStateFlow()
 
-        fun exportTorrentBytes(infoHash: String): ByteArray? {
+        fun exportTorrentBytes(infoHash: String): ByteArray? = synchronized(sessionLock) {
             val mgr = activeSessionRef ?: return null
             val cleanHash = infoHash.trim().lowercase()
             if (cleanHash.length != 40) return null
@@ -3722,7 +4143,7 @@ class TorrentCloudService : Service() {
             }.getOrNull()
         }
 
-        fun getLiveMagnetUri(infoHash: String): String? {
+        fun getLiveMagnetUri(infoHash: String): String? = synchronized(sessionLock) {
             val mgr = activeSessionRef ?: return null
             val cleanHash = infoHash.trim().lowercase()
             if (cleanHash.length != 40) return null
@@ -3732,10 +4153,11 @@ class TorrentCloudService : Service() {
         }
 
         fun extractInfoHash(magnetOrHash: String): String {
-            val trimmed = magnetOrHash.trim()
-            if (trimmed.matches(Regex("^[A-Fa-f0-9]{40}$"))) return trimmed.lowercase()
-            val m = Regex("xt=urn:btih:([A-Fa-z0-9]{32,40})", RegexOption.IGNORE_CASE).find(trimmed)
-            return m?.groupValues?.get(1)?.lowercase() ?: ""
+            return when (val check = TorrentIdentityHelper.inspectMagnetOrHash(magnetOrHash)) {
+                is TorrentIdentityHelper.MagnetCheckResult.Supported -> check.v1InfoHash
+                is TorrentIdentityHelper.MagnetCheckResult.UnsupportedV2Only -> ""
+                TorrentIdentityHelper.MagnetCheckResult.Invalid -> ""
+            }
         }
 
         const val ACTION_WORKER_VERIFIED = "com.example.torrent.WORKER_VERIFIED"
@@ -3794,35 +4216,39 @@ class TorrentCloudService : Service() {
          */
         fun canSafelyDeleteLocalFile(infoHash: String, fileIndex: Int, unfinishedIndices: Set<Int>): Boolean {
             if (unfinishedIndices.isEmpty()) return true
-            val mgr = activeSessionRef ?: return true
-            val cleanHash = infoHash.lowercase()
-            if (cleanHash.length != 40) return true
-            return runCatching {
-                val h = mgr.find(Sha1Hash.parseHex(cleanHash))?.takeIf { it.isValid } ?: return@runCatching true
-                val ti = h.torrentFile() ?: return@runCatching true
-                val fs = ti.files()
-                val fSize = fs.fileSize(fileIndex)
-                if (fSize <= 0L) return@runCatching true
-                val firstPiece = fs.mapFile(fileIndex, 0L, 1).piece()
-                val lastPiece = fs.mapFile(fileIndex, (fSize - 1L).coerceAtLeast(0L), 1).piece()
-                unfinishedIndices.none { other ->
-                    val otherSize = fs.fileSize(other)
-                    if (otherSize <= 0L) return@none false
-                    val oFirst = fs.mapFile(other, 0L, 1).piece()
-                    val oLast = fs.mapFile(other, (otherSize - 1L).coerceAtLeast(0L), 1).piece()
-                    firstPiece <= oLast && oFirst <= lastPiece
-                }
-            }.getOrDefault(false) // Fail-safe: retain local file on error rather than risking shared-piece loss
+            val cleanHash = infoHash.trim().lowercase()
+            if (cleanHash.length != 40) return false // Fail-safe: cannot prove no piece overlap
+            return synchronized(sessionLock) {
+                val mgr = activeSessionRef ?: return@synchronized false // Fail-safe: engine offline, cannot verify overlap
+                runCatching {
+                    val h = mgr.find(Sha1Hash.parseHex(cleanHash))?.takeIf { it.isValid } ?: return@runCatching false
+                    val ti = h.torrentFile() ?: return@runCatching false
+                    val fs = ti.files()
+                    val fSize = fs.fileSize(fileIndex)
+                    if (fSize <= 0L) return@runCatching true
+                    val firstPiece = fs.mapFile(fileIndex, 0L, 1).piece()
+                    val lastPiece = fs.mapFile(fileIndex, (fSize - 1L).coerceAtLeast(0L), 1).piece()
+                    unfinishedIndices.none { other ->
+                        val otherSize = fs.fileSize(other)
+                        if (otherSize <= 0L) return@none false
+                        val oFirst = fs.mapFile(other, 0L, 1).piece()
+                        val oLast = fs.mapFile(other, (otherSize - 1L).coerceAtLeast(0L), 1).piece()
+                        firstPiece <= oLast && oFirst <= lastPiece
+                    }
+                }.getOrDefault(false) // Fail-safe: retain local file on error rather than risking shared-piece loss
+            }
         }
 
         fun setFilePriorityIgnore(infoHash: String, fileIndex: Int) {
-            val mgr = activeSessionRef ?: return
-            val cleanHash = infoHash.trim().lowercase()
-            if (cleanHash.length != 40) return
-            runCatching {
-                val h = mgr.find(Sha1Hash.parseHex(cleanHash))?.takeIf { it.isValid } ?: return
-                h.filePriority(fileIndex, Priority.IGNORE)
-                h.saveResumeData()
+            synchronized(sessionLock) {
+                val mgr = activeSessionRef ?: return
+                val cleanHash = infoHash.trim().lowercase()
+                if (cleanHash.length != 40) return
+                runCatching {
+                    val h = mgr.find(Sha1Hash.parseHex(cleanHash))?.takeIf { it.isValid } ?: return
+                    h.filePriority(fileIndex, Priority.IGNORE)
+                    h.saveResumeData()
+                }
             }
         }
 
@@ -3836,7 +4262,7 @@ class TorrentCloudService : Service() {
             val fileProgress: LongArray
         )
 
-        fun snapshotLiveFileProgress(infoHashes: List<String>): Map<String, LiveTorrentProgress> {
+        fun snapshotLiveFileProgress(infoHashes: List<String>): Map<String, LiveTorrentProgress> = synchronized(sessionLock) {
             val mgr = activeSessionRef ?: return emptyMap()
             val out = LinkedHashMap<String, LiveTorrentProgress>(infoHashes.size)
             for (raw in infoHashes) {
@@ -3858,14 +4284,16 @@ class TorrentCloudService : Service() {
         }
 
         fun prepareHandleForLocalDelete(infoHash: String, fileIndex: Int) {
-            val mgr = activeSessionRef ?: return
-            val cleanHash = infoHash.lowercase()
-            if (cleanHash.length != 40) return
-            runCatching {
-                mgr.find(Sha1Hash.parseHex(cleanHash))?.takeIf { it.isValid }?.let { h ->
-                    h.filePriority(fileIndex, Priority.IGNORE)
-                    h.flushCache()
-                    h.saveResumeData()
+            synchronized(sessionLock) {
+                val mgr = activeSessionRef ?: return
+                val cleanHash = infoHash.lowercase()
+                if (cleanHash.length != 40) return
+                runCatching {
+                    mgr.find(Sha1Hash.parseHex(cleanHash))?.takeIf { it.isValid }?.let { h ->
+                        h.filePriority(fileIndex, Priority.IGNORE)
+                        h.flushCache()
+                        h.saveResumeData()
+                    }
                 }
             }
         }
@@ -3890,10 +4318,12 @@ class TorrentCloudService : Service() {
         }
 
         fun onWorkerUploadVerified(torrentId: String, infoHash: String, fileIndex: Int, deleted: Boolean) {
-            val mgr = activeSessionRef
-            if (mgr != null && infoHash.length == 40) {
-                runCatching {
-                    mgr.find(Sha1Hash.parseHex(infoHash.lowercase()))?.takeIf { it.isValid }?.saveResumeData()
+            synchronized(sessionLock) {
+                val mgr = activeSessionRef
+                if (mgr != null && infoHash.length == 40) {
+                    runCatching {
+                        mgr.find(Sha1Hash.parseHex(infoHash.lowercase()))?.takeIf { it.isValid }?.saveResumeData()
+                    }
                 }
             }
         }

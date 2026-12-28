@@ -194,7 +194,7 @@ object DownloadSpeedLogger {
 
     fun formatForExport(): String = buildString {
         val s = _summary.value
-        appendLine("UK Uploader 2 Download & Speed Log")
+        appendLine("AirDrive Lite Download & Speed Log")
         appendLine("Peak DL: ${SpeedLogEntry.formatSpeed(s.peakDlBps)}${if (s.peakDlTorrent.isNotBlank()) " (${s.peakDlTorrent})" else ""}")
         appendLine("Peak UL: ${SpeedLogEntry.formatSpeed(s.peakUlBps)}")
         appendLine("Avg DL: ${SpeedLogEntry.formatSpeed(s.avgDlBps)} | Avg UL: ${SpeedLogEntry.formatSpeed(s.avgUlBps)} | Samples: ${s.sampleCount}")
@@ -239,17 +239,20 @@ object DownloadSpeedLogger {
     }
 
     private fun savePeaksLocked(peakDl: Long, peakDlTs: Long, peakDlName: String, peakUl: Long, peakUlTs: Long) {
+        val safeName = sanitize(peakDlName)
         appContext?.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)?.edit()
             ?.putLong(KEY_PEAK_DL, peakDl)
             ?.putLong(KEY_PEAK_DL_TS, peakDlTs)
-            ?.putString(KEY_PEAK_DL_NAME, peakDlName)
+            ?.putString(KEY_PEAK_DL_NAME, safeName)
             ?.putLong(KEY_PEAK_UL, peakUl)
             ?.putLong(KEY_PEAK_UL_TS, peakUlTs)
             ?.apply()
     }
 
     private fun sanitize(input: String): String =
-        input.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ').trim().ifBlank { "Torrent" }.take(64)
+        BlackBoxLogger.redactSecrets(
+            input.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ').trim()
+        ).ifBlank { "Torrent" }.take(64)
 
     private fun loadFromDisk(file: File): List<SpeedLogEntry> {
         if (!file.exists()) return emptyList()

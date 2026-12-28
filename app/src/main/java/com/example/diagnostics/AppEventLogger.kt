@@ -27,6 +27,9 @@ enum class EventCategory(val label: String) {
     TORRENT_WATCHDOG("TORRENT_WATCHDOG"),
     SEQUENTIAL_ENGINE("SEQUENTIAL_ENGINE"),
     TRADITIONAL_ENGINE("TRADITIONAL_ENGINE"),
+    ADAPTIVE_SCHEDULER("ADAPTIVE_SCHEDULER"),
+    SANDBOX_PRESSURE("SANDBOX_PRESSURE"),
+    FILE_SELECTION("FILE_SELECTION"),
     PROFILE_SWITCH("PROFILE_SWITCH"),
     FILE_COMPLETION("FILE_COMPLETION"),
     UPLOAD_SCHEDULER("UPLOAD_SCHEDULER"),
@@ -53,7 +56,7 @@ data class AppEvent(
 
 /**
  * Ultra-lightweight, ring-buffered, file-backed event log (no Room/SQLite churn on eMMC 5.1 flash).
- * Keeps strictly the newest 160 events (~64 KB max) and never logs credentials, cookies, or tokens.
+ * Keeps strictly the newest 240 events (~64 KB max) and never logs credentials, cookies, or tokens.
  */
 object AppEventLogger {
     private const val FILE_NAME = "app_events.log"
@@ -85,7 +88,8 @@ object AppEventLogger {
     }
 
     fun log(level: EventLevel, category: EventCategory, message: String) {
-        val cleanMsg = message.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ').trim().take(280)
+        val redacted = BlackBoxLogger.redactSecrets(message)
+        val cleanMsg = redacted.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ').trim().take(280)
         if (cleanMsg.isEmpty()) return
         val entry = AppEvent(
             id = idCounter.getAndIncrement(),
@@ -201,7 +205,7 @@ object AppEventLogger {
     }
 
     fun formatAllForExport(deviceSummary: String): String = buildString {
-        appendLine("UK Uploader 2 Event Log")
+        appendLine("AirDrive Lite Event Log")
         appendLine(deviceSummary)
         appendLine("----------------------------------------")
         val list = _events.value

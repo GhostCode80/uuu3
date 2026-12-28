@@ -84,9 +84,9 @@ private enum class EventFilter(val label: String) {
         ALL -> true
         ERRORS -> event.level != EventLevel.INFO || event.category == EventCategory.CRASH || event.category == EventCategory.EXIT
         MEMORY -> event.category == EventCategory.MEMORY || event.category == EventCategory.EXIT
-        STORAGE -> event.category == EventCategory.STORAGE
-        TORRENT -> event.category == EventCategory.TORRENT
-        CLOUD -> event.category == EventCategory.CLOUD
+        STORAGE -> event.category == EventCategory.STORAGE || event.category == EventCategory.SANDBOX_PRESSURE || event.category == EventCategory.SANDBOX_STORAGE || event.category == EventCategory.SAFE_DELETE
+        TORRENT -> event.category == EventCategory.TORRENT || event.category == EventCategory.ADAPTIVE_SCHEDULER || event.category == EventCategory.FILE_SELECTION || event.category == EventCategory.TRADITIONAL_ENGINE || event.category == EventCategory.SEQUENTIAL_ENGINE || event.category == EventCategory.FILE_COMPLETION
+        CLOUD -> event.category == EventCategory.CLOUD || event.category == EventCategory.UPLOAD_SCHEDULER || event.category == EventCategory.REMOTE_VERIFY
     }
 }
 
@@ -239,9 +239,9 @@ fun DeviceHealthCard(modifier: Modifier = Modifier) {
                         )
                         Text(
                             text = if (profile.isTecnoFamily) {
-                                "TECNO HiOS tip: Open Phone Master & Android Battery settings, allow UK Uploader 2 to run Unrestricted, and turn off App Freeze / Power Marathon for it so background downloads stay alive."
+                                "TECNO HiOS tip: Open Phone Master & Android Battery settings, allow AirDrive Lite to run Unrestricted, and turn off App Freeze / Power Marathon for it so background downloads stay alive."
                             } else {
-                                "Background tip: Set UK Uploader 2 battery usage to Unrestricted / Don't optimize so Android does not close active downloads."
+                                "Background tip: Set AirDrive Lite battery usage to Unrestricted / Don't optimize so Android does not close active downloads."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurface
@@ -460,6 +460,6 @@ fun copyEventLogToClipboard(context: Context) {
     val profile = (context.applicationContext as? AirMountApp)?.deviceProfile ?: DeviceProfile.detect(context)
     val text = AppEventLogger.formatAllForExport(profile.summaryLine())
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    cm.setPrimaryClip(ClipData.newPlainText("UK Uploader 2 Event Log", text))
+    cm.setPrimaryClip(ClipData.newPlainText("AirDrive Lite Event Log", text))
     Toast.makeText(context, "Event log copied", Toast.LENGTH_SHORT).show()
 }

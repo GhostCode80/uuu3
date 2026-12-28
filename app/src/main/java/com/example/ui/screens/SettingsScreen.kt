@@ -83,10 +83,7 @@ import com.example.ui.components.GlassIconSquircle
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.theme.AirAmber
 import com.example.ui.theme.AirTeal
-import com.example.ui.theme.GlassCyan
-import com.example.ui.theme.GlassTextPrimary
-import com.example.ui.theme.GlassTextSecondary
-import com.example.ui.theme.GlassViolet
+import com.example.ui.theme.LocalLiquidGlassPalette
 import com.example.ui.viewmodel.CacheStats
 import com.example.workers.UploadSchedulerState
 
@@ -111,6 +108,10 @@ fun SettingsScreen(
     onDownloadSubtitlesLastChange: (Boolean) -> Unit = {},
     onClearSandboxTemp: () -> Unit = {},
     sandboxUsedBytes: Long = 0L,
+    sandboxStorageSnapshot: com.example.torrent.SandboxStorageSnapshot? = null,
+    onApplySandboxStoragePolicy: (com.example.torrent.SandboxLimitMode, Int) -> Unit = { mode, mb ->
+        onSandboxCapMbChange(mb)
+    },
     onWakeLockChange: (Boolean) -> Unit,
     onAlwaysAwakeChange: (Boolean) -> Unit = {},
     onAutoRestartStalledChange: (Boolean) -> Unit = {},
@@ -132,8 +133,14 @@ fun SettingsScreen(
         maxSimultaneousFiles: Int,
         pieceSelection: String,
         seedingBehavior: String,
-        seedRatioLimit: Float
-    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
+        seedRatioLimit: Float,
+        adaptiveBufferEnabled: Boolean,
+        adaptiveLowThresholdPct: Int,
+        adaptiveHighThresholdPct: Int,
+        adaptiveLowLimit: Int,
+        adaptiveMidLimit: Int,
+        adaptiveHighLimit: Int
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
     pcRemoteState: PcRemoteUiState = PcRemoteUiState(),
     onRemoteEnabledChange: (Boolean) -> Unit = {},
     onRemoteStartStop: (Boolean) -> Unit = {},
@@ -237,8 +244,9 @@ fun SettingsScreen(
         ) {
             // qBittorrent Engine Settings (Speed & Rate Limits, Connection & Network)
             item {
+                val glass = LocalLiquidGlassPalette.current
                 LiquidGlassCard(
-                    accentGlow = GlassCyan,
+                    accentGlow = glass.accentCyan,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -251,10 +259,10 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                GlassIconSquircle(Icons.Outlined.Speed, GlassCyan, size = 40.dp, iconSize = 20.dp)
+                                GlassIconSquircle(Icons.Outlined.Speed, glass.accentCyan, size = 40.dp, iconSize = 20.dp)
                                 Column {
-                                    Text("Engine Speed & Network", style = MaterialTheme.typography.titleMedium, color = GlassTextPrimary)
-                                    Text("qBittorrent-style limits, schedule, proxy & IP filter", style = MaterialTheme.typography.bodySmall, color = GlassTextSecondary)
+                                    Text("Engine Speed & Network", style = MaterialTheme.typography.titleMedium, color = glass.textPrimary)
+                                    Text("qBittorrent-style limits, schedule, proxy & IP filter", style = MaterialTheme.typography.bodySmall, color = glass.textSecondary)
                                 }
                             }
                             TurtleModeTogglePill(
@@ -278,7 +286,7 @@ fun SettingsScreen(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.weight(1f).testTag("open_connection_settings_button")
                             ) {
-                                Icon(Icons.Outlined.Hub, contentDescription = null, tint = GlassViolet, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Outlined.Hub, contentDescription = null, tint = glass.accentViolet, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Connection", maxLines = 1)
                             }
@@ -288,7 +296,7 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth().testTag("open_blackbox_logs_button")
                         ) {
-                            Icon(Icons.Outlined.Terminal, contentDescription = null, tint = GlassCyan, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Outlined.Terminal, contentDescription = null, tint = glass.accentCyan, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Event Log & Diagnostics (Black-Box)", maxLines = 1)
                         }
@@ -346,7 +354,7 @@ fun SettingsScreen(
                             )
                         }
                         Text(
-                            text = "Exempting UK Uploader 2 from Android battery optimization and enabling Auto-Start prevents Tecno/HiOS Phone Master from killing active downloads, TeraBox uploads, and PC Remote Control after 24+ hours or a phone restart.",
+                            text = "Exempting AirDrive Lite from Android battery optimization and enabling Auto-Start prevents Tecno/HiOS Phone Master from killing active downloads, TeraBox uploads, and PC Remote Control after 24+ hours or a phone restart.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -393,7 +401,7 @@ fun SettingsScreen(
                                     Text(
                                         "Minimum Download Speed Threshold (KB/s)",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = GlassTextPrimary,
+                                        color = LocalLiquidGlassPalette.current.textPrimary,
                                         modifier = Modifier.weight(1f).padding(end = 8.dp)
                                     )
                                     OutlinedTextField(
@@ -438,7 +446,7 @@ fun SettingsScreen(
                                     Text(
                                         "Low-Speed Duration Before Restart (seconds)",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = GlassTextPrimary,
+                                        color = LocalLiquidGlassPalette.current.textPrimary,
                                         modifier = Modifier.weight(1f).padding(end = 8.dp)
                                     )
                                     OutlinedTextField(
@@ -483,7 +491,7 @@ fun SettingsScreen(
                                     Text(
                                         "Pause Cooldown (seconds)",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = GlassTextPrimary,
+                                        color = LocalLiquidGlassPalette.current.textPrimary,
                                         modifier = Modifier.weight(1f).padding(end = 8.dp)
                                     )
                                     OutlinedTextField(
@@ -521,8 +529,8 @@ fun SettingsScreen(
 
                                 // Initial Grace Period (default 15s)
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("Initial Grace Period", style = MaterialTheme.typography.labelMedium, color = GlassTextPrimary)
-                                    Text("${graceSec.toInt()}s", style = MaterialTheme.typography.labelMedium, color = GlassCyan)
+                                    Text("Initial Grace Period", style = MaterialTheme.typography.labelMedium, color = LocalLiquidGlassPalette.current.textPrimary)
+                                    Text("${graceSec.toInt()}s", style = MaterialTheme.typography.labelMedium, color = LocalLiquidGlassPalette.current.accentCyan)
                                 }
                                 Slider(
                                     value = graceSec.coerceIn(5f, 300f),
@@ -668,48 +676,22 @@ fun SettingsScreen(
                             valueRange = 256f..4096f
                         )
                         HorizontalDivider()
-                        val capLabel = String.format(java.util.Locale.US, "%.1f GB", prefs.effectiveSandboxCapGbFloat)
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "Torrent Sandbox Cap: $capLabel (DRAINING at 92%, resumes <80%)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f)
-                            )
-                            InfoIconButton(topic = HelpTopic.SANDBOX_CAP_SLIDER)
-                        }
-                        Slider(
-                            value = prefs.torrentSandboxCapMb.toFloat().coerceIn(1024f, 20480f),
-                            onValueChange = { raw ->
-                                val snapped = ((raw / 512f).toInt() * 512).coerceIn(1024, 20480)
-                                onSandboxCapMbChange(snapped)
-                            },
-                            valueRange = 1024f..20480f,
-                            steps = 37,
-                            modifier = Modifier.testTag("sandbox_cap_slider")
+                        val effectiveSettingsSnapshot = sandboxStorageSnapshot ?: com.example.torrent.SandboxStoragePolicy.computeSnapshot(
+                            mode = prefs.sandboxLimitModeEnum,
+                            manualLimitMb = prefs.torrentSandboxCapMb,
+                            totalPhoneStorageBytes = 0L,
+                            availablePhysicalStorageBytes = Long.MAX_VALUE,
+                            currentSandboxUsageBytes = sandboxUsedBytes,
+                            protectedReserveBytes = com.example.torrent.SandboxStoragePolicy.MIN_FLOOR_BYTES
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Current sandbox: ${formatBytes(sandboxUsedBytes)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedButton(
-                                    onClick = { showClearSandboxDialog = true },
-                                    modifier = Modifier.testTag("clear_sandbox_temp_button")
-                                ) {
-                                    Icon(Icons.Filled.CleaningServices, null, Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Clear Sandbox Temp")
-                                }
-                                InfoIconButton(topic = HelpTopic.CLEAR_SANDBOX_TEMP)
-                            }
-                        }
+                        com.example.ui.components.SandboxStorageControllerCard(
+                            snapshot = effectiveSettingsSnapshot,
+                            configuredMode = prefs.sandboxLimitModeEnum,
+                            configuredManualLimitMb = prefs.torrentSandboxCapMb,
+                            onApply = onApplySandboxStoragePolicy,
+                            onClearSandboxTemp = { showClearSandboxDialog = true },
+                            tagPrefix = "settings_sandbox_ctrl"
+                        )
                         HorizontalDivider()
                         SettingSwitchRow(
                             title = "Asymmetric Uplink Guard",
@@ -973,7 +955,7 @@ fun SettingsScreen(
                         HorizontalDivider()
                         SettingSwitchRow(
                             title = "Auto-mount on startup",
-                            subtitle = "Reconnect saved drives when UK Uploader 2 opens",
+                            subtitle = "Reconnect saved drives when AirDrive Lite opens",
                             checked = prefs.autoMountOnStartup,
                             topic = HelpTopic.AUTO_MOUNT,
                             onCheckedChange = onAutoMountChange

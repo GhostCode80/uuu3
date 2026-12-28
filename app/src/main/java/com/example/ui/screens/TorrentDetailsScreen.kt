@@ -69,15 +69,7 @@ import com.example.ui.components.GlowingProgressBar
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.formatBytes
 import com.example.ui.components.formatSpeed
-import com.example.ui.theme.GlassAmber
-import com.example.ui.theme.GlassCyan
-import com.example.ui.theme.GlassEmerald
-import com.example.ui.theme.GlassMagenta
-import com.example.ui.theme.GlassRose
-import com.example.ui.theme.GlassTextPrimary
-import com.example.ui.theme.GlassTextSecondary
-import com.example.ui.theme.GlassTintElevated
-import com.example.ui.theme.GlassViolet
+import com.example.ui.theme.LocalLiquidGlassPalette
 import com.example.workers.ActiveUploadSlot
 import com.example.workers.ReconcileStatus
 import java.util.Locale
@@ -206,7 +198,7 @@ fun TorrentDetailsScreen(
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
-
+    val glass = LocalLiquidGlassPalette.current
     val expandedState = remember(torrent.id) { mutableStateMapOf<String, Boolean>() }
     val slotByFileRowId = remember(activeUploadSlots) { activeUploadSlots.associateBy { it.fileRowId } }
     val isReconcilingThis = reconcileStatus.isRunning &&
@@ -238,13 +230,13 @@ fun TorrentDetailsScreen(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back to Downloads",
-                    tint = GlassTextPrimary
+                    tint = glass.textPrimary
                 )
             }
             Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
                 Text(
                     text = torrent.name,
-                    color = GlassTextPrimary,
+                    color = glass.textPrimary,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -256,7 +248,7 @@ fun TorrentDetailsScreen(
                     } else {
                         "${torrent.engineProfileEnum.label} • Local Checklist"
                     },
-                    color = GlassTextSecondary,
+                    color = glass.textSecondary,
                     fontSize = 11.sp,
                     maxLines = 1
                 )
@@ -270,13 +262,13 @@ fun TorrentDetailsScreen(
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
                         strokeWidth = 2.dp,
-                        color = GlassEmerald
+                        color = glass.accentEmerald
                     )
                 } else {
                     Icon(
                         imageVector = Icons.Filled.Sync,
                         contentDescription = "Verify and Sync Files",
-                        tint = GlassEmerald
+                        tint = glass.accentEmerald
                     )
                 }
             }
@@ -290,7 +282,7 @@ fun TorrentDetailsScreen(
             // Overall summary card
             item(key = "details_summary") {
                 LiquidGlassCard(
-                    accentGlow = GlassCyan,
+                    accentGlow = glass.accentCyan,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -304,7 +296,7 @@ fun TorrentDetailsScreen(
                         ) {
                             Text(
                                 text = "Overall Progress",
-                                color = GlassTextPrimary,
+                                color = glass.textPrimary,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -313,7 +305,7 @@ fun TorrentDetailsScreen(
                             val dlCount = metrics?.downloadedFiles ?: 0
                             GlassBadge(
                                 text = if (torrent.downloadToCloud) "$ulCount/$totalCount cloud" else "$dlCount/$totalCount done",
-                                accent = if (totalCount > 0 && (if (torrent.downloadToCloud) ulCount else dlCount) >= totalCount) GlassEmerald else GlassCyan
+                                accent = if (totalCount > 0 && (if (torrent.downloadToCloud) ulCount else dlCount) >= totalCount) glass.accentEmerald else glass.accentCyan
                             )
                         }
                         // DL bar
@@ -321,17 +313,17 @@ fun TorrentDetailsScreen(
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(
                                     text = "Downloaded (${metrics?.downloadedFiles ?: 0}/${metrics?.totalEligibleFiles ?: 0})",
-                                    color = GlassTextSecondary,
+                                    color = glass.textSecondary,
                                     fontSize = 11.sp
                                 )
                                 Text(
                                     text = "${String.format(Locale.US, "%.1f", dlFraction * 100f)}% • ↓ ${formatSpeed(liveProgress?.dlSpeedBps ?: torrent.downloadSpeedBps)}",
-                                    color = GlassCyan,
+                                    color = glass.accentCyan,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
-                            GlowingProgressBar(dlFraction, height = 6.dp, startColor = GlassCyan, endColor = GlassEmerald)
+                            GlowingProgressBar(dlFraction, height = 6.dp, startColor = glass.accentCyan, endColor = glass.accentEmerald)
                         }
                         // UL bar
                         if (torrent.downloadToCloud) {
@@ -340,23 +332,23 @@ fun TorrentDetailsScreen(
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text(
                                         text = "Uploaded & Verified (${metrics?.uploadedFiles ?: 0}/${metrics?.totalEligibleFiles ?: 0})",
-                                        color = GlassTextSecondary,
+                                        color = glass.textSecondary,
                                         fontSize = 11.sp
                                     )
                                     Text(
                                         text = "${String.format(Locale.US, "%.1f", ulFraction * 100f)}% • ↑ ${formatSpeed(ulSpeed)}",
-                                        color = GlassMagenta,
+                                        color = glass.accentMagenta,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
-                                GlowingProgressBar(ulFraction, height = 6.dp, startColor = GlassViolet, endColor = GlassMagenta)
+                                GlowingProgressBar(ulFraction, height = 6.dp, startColor = glass.accentViolet, endColor = glass.accentMagenta)
                             }
                         }
                         if (reconcileStatus.lastSummary.isNotBlank()) {
                             Text(
                                 text = reconcileStatus.lastSummary,
-                                color = if (isReconcilingThis) GlassEmerald else GlassTextSecondary,
+                                color = if (isReconcilingThis) glass.accentEmerald else glass.textSecondary,
                                 fontSize = 11.sp,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
@@ -369,7 +361,7 @@ fun TorrentDetailsScreen(
                         ) {
                             Text(
                                 text = "Path: /Torrents/${torrent.name}/",
-                                color = GlassTextSecondary,
+                                color = glass.textSecondary,
                                 fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -380,11 +372,11 @@ fun TorrentDetailsScreen(
                                 enabled = !isReconcilingThis,
                                 modifier = Modifier.minimumInteractiveComponentSize()
                             ) {
-                                Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(16.dp), tint = GlassEmerald)
+                                Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(16.dp), tint = glass.accentEmerald)
                                 Spacer(Modifier.width(4.dp))
                                 Text(
                                     text = if (isReconcilingThis) "Syncing…" else "Verify & Sync",
-                                    color = GlassEmerald,
+                                    color = glass.accentEmerald,
                                     fontSize = 12.sp,
                                     maxLines = 1,
                                     softWrap = false
@@ -400,7 +392,7 @@ fun TorrentDetailsScreen(
                     LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
                         Text(
                             text = "No files indexed yet. Wait for metadata or tap Verify & Sync.",
-                            color = GlassTextSecondary,
+                            color = glass.textSecondary,
                             fontSize = 13.sp,
                             modifier = Modifier.padding(16.dp)
                         )
@@ -417,8 +409,8 @@ fun TorrentDetailsScreen(
                                     .padding(start = indent)
                                     .minimumInteractiveComponentSize()
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(Color.White.copy(alpha = 0.07f))
-                                    .border(0.6.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                                    .background(glass.subtleFill)
+                                    .border(0.7.dp, glass.borderMid, RoundedCornerShape(14.dp))
                                     .clickable { expandedState[row.folderPath] = !row.expanded }
                                     .padding(horizontal = 12.dp, vertical = 10.dp)
                                     .testTag("checklist_folder_${row.folderPath}"),
@@ -428,13 +420,13 @@ fun TorrentDetailsScreen(
                                 Icon(
                                     imageVector = if (row.expanded) Icons.Filled.FolderOpen else Icons.Filled.Folder,
                                     contentDescription = if (row.expanded) "Collapse folder" else "Expand folder",
-                                    tint = GlassAmber,
+                                    tint = glass.accentAmber,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = row.folderName,
-                                        color = GlassTextPrimary,
+                                        color = glass.textPrimary,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
@@ -442,18 +434,18 @@ fun TorrentDetailsScreen(
                                     )
                                     Text(
                                         text = "DL ${row.dlDoneCount}/${row.fileCount} • ${formatBytes(row.totalBytes)}",
-                                        color = GlassTextSecondary,
+                                        color = glass.textSecondary,
                                         fontSize = 10.sp
                                     )
                                 }
                                 GlassBadge(
                                     text = "${row.doneCount}/${row.fileCount} done",
-                                    accent = if (row.fileCount > 0 && row.doneCount >= row.fileCount) GlassEmerald else GlassCyan
+                                    accent = if (row.fileCount > 0 && row.doneCount >= row.fileCount) glass.accentEmerald else glass.accentCyan
                                 )
                                 Icon(
                                     imageVector = if (row.expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                                     contentDescription = if (row.expanded) "Collapse" else "Expand",
-                                    tint = GlassTextSecondary,
+                                    tint = glass.textSecondary,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -480,22 +472,22 @@ fun TorrentDetailsScreen(
                             val showUploadBar = torrent.downloadToCloud && (slot != null || (isDlDone && !isUlVerified) || f.stageEnum == FileLifecycleStage.UPLOADING || f.stageEnum == FileLifecycleStage.REMOTE_VERIFICATION)
                             val barProgress = if (showUploadBar) ulPct else dlPct
                             val barStart = when {
-                                isFailedOrConflict -> GlassRose
-                                isUlVerified -> GlassEmerald
-                                showUploadBar -> GlassViolet
-                                else -> GlassCyan
+                                isFailedOrConflict -> glass.accentRose
+                                isUlVerified -> glass.accentEmerald
+                                showUploadBar -> glass.accentViolet
+                                else -> glass.accentCyan
                             }
                             val barEnd = when {
-                                isFailedOrConflict -> GlassRose
-                                isUlVerified -> GlassCyan
-                                showUploadBar -> GlassMagenta
-                                else -> GlassEmerald
+                                isFailedOrConflict -> glass.accentRose
+                                isUlVerified -> glass.accentCyan
+                                showUploadBar -> glass.accentMagenta
+                                else -> glass.accentEmerald
                             }
                             var prioMenuOpen by remember(f.id) { mutableStateOf(false) }
 
                             LiquidGlassCard(
                                 cornerRadius = 14.dp,
-                                accentGlow = if (isFailedOrConflict) GlassRose else if (isUlVerified) GlassEmerald else null,
+                                accentGlow = if (isFailedOrConflict) glass.accentRose else if (isUlVerified) glass.accentEmerald else null,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(start = indent)
@@ -522,18 +514,18 @@ fun TorrentDetailsScreen(
                                             },
                                             contentDescription = f.stageEnum.label,
                                             tint = when {
-                                                isFailedOrConflict -> GlassRose
-                                                isUlVerified -> GlassEmerald
-                                                slot != null -> GlassMagenta
-                                                isDlDone -> GlassCyan
-                                                else -> GlassTextSecondary
+                                                isFailedOrConflict -> glass.accentRose
+                                                isUlVerified -> glass.accentEmerald
+                                                slot != null -> glass.accentMagenta
+                                                isDlDone -> glass.accentCyan
+                                                else -> glass.textSecondary
                                             },
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = f.fileName,
-                                                color = GlassTextPrimary,
+                                                color = glass.textPrimary,
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 maxLines = 1,
@@ -548,7 +540,7 @@ fun TorrentDetailsScreen(
                                                         append(" • ↑ ${formatSpeed(slot.speedBps)}")
                                                     }
                                                 },
-                                                color = GlassTextSecondary,
+                                                color = glass.textSecondary,
                                                 fontSize = 10.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -559,28 +551,28 @@ fun TorrentDetailsScreen(
                                             Text(
                                                 text = f.priorityEnum.label,
                                                 color = when (f.priorityEnum) {
-                                                    TorrentFilePriority.SKIP -> GlassRose
-                                                    TorrentFilePriority.HIGH -> GlassAmber
-                                                    TorrentFilePriority.MAX -> GlassMagenta
-                                                    TorrentFilePriority.NORMAL -> GlassCyan
+                                                    TorrentFilePriority.SKIP -> glass.accentRose
+                                                    TorrentFilePriority.HIGH -> glass.accentAmber
+                                                    TorrentFilePriority.MAX -> glass.accentMagenta
+                                                    TorrentFilePriority.NORMAL -> glass.accentCyan
                                                 },
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 modifier = Modifier
                                                     .minimumInteractiveComponentSize()
                                                     .clip(RoundedCornerShape(8.dp))
-                                                    .background(Color.White.copy(alpha = 0.08f))
+                                                    .background(glass.subtleFill)
                                                     .clickable { prioMenuOpen = true }
                                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                                             )
                                             DropdownMenu(
                                                 expanded = prioMenuOpen,
                                                 onDismissRequest = { prioMenuOpen = false },
-                                                modifier = Modifier.background(GlassTintElevated)
+                                                modifier = Modifier.background(glass.surfaceElevated)
                                             ) {
                                                 TorrentFilePriority.entries.forEach { prio ->
                                                     DropdownMenuItem(
-                                                        text = { Text(prio.label, color = GlassTextPrimary) },
+                                                        text = { Text(prio.label, color = glass.textPrimary) },
                                                         onClick = {
                                                             prioMenuOpen = false
                                                             onChangePriority(f, prio)
@@ -600,19 +592,19 @@ fun TorrentDetailsScreen(
                                         CheckStatusChip(
                                             label = if (isDlDone) "✓ DL" else "DL ${(dlPct * 100f).toInt()}%",
                                             checked = isDlDone,
-                                            accent = GlassCyan
+                                            accent = glass.accentCyan
                                         )
                                         if (torrent.downloadToCloud) {
                                             CheckStatusChip(
                                                 label = if (isUlVerified) "✓ Cloud" else if (slot != null) "UL ${(ulPct * 100f).toInt()}%" else "Cloud",
                                                 checked = isUlVerified,
-                                                accent = GlassEmerald
+                                                accent = glass.accentEmerald
                                             )
                                         }
                                         Spacer(Modifier.weight(1f))
                                         Text(
                                             text = "${(barProgress * 100f).toInt()}%",
-                                            color = if (isUlVerified) GlassEmerald else if (showUploadBar) GlassMagenta else GlassCyan,
+                                            color = if (isUlVerified) glass.accentEmerald else if (showUploadBar) glass.accentMagenta else glass.accentCyan,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
@@ -624,7 +616,7 @@ fun TorrentDetailsScreen(
                                                 Icon(
                                                     imageVector = Icons.Filled.Refresh,
                                                     contentDescription = "Retry file",
-                                                    tint = GlassAmber,
+                                                    tint = glass.accentAmber,
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                             }
@@ -641,7 +633,7 @@ fun TorrentDetailsScreen(
                                     if (f.remoteConflict) {
                                         Text(
                                             text = "Remote size conflict detected — tap retry or Verify & Sync.",
-                                            color = GlassRose,
+                                            color = glass.accentRose,
                                             fontSize = 10.sp,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
@@ -649,7 +641,7 @@ fun TorrentDetailsScreen(
                                     } else if (f.quarantined) {
                                         Text(
                                             text = "Upload failed (${f.uploadFailures} attempts) — tap retry to re-queue.",
-                                            color = GlassRose,
+                                            color = glass.accentRose,
                                             fontSize = 10.sp,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
@@ -671,13 +663,14 @@ private fun CheckStatusChip(
     checked: Boolean,
     accent: Color
 ) {
+    val glass = LocalLiquidGlassPalette.current
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(50))
-            .background(if (checked) accent.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.06f))
+            .background(if (checked) accent.copy(alpha = if (glass.isDark) 0.20f else 0.14f) else glass.subtleFill)
             .border(
                 width = 0.7.dp,
-                color = if (checked) accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.14f),
+                color = if (checked) accent.copy(alpha = 0.55f) else glass.borderBottom,
                 shape = RoundedCornerShape(50)
             )
             .padding(horizontal = 8.dp, vertical = 3.dp),
@@ -687,12 +680,12 @@ private fun CheckStatusChip(
         Icon(
             imageVector = if (checked) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
             contentDescription = label,
-            tint = if (checked) accent else GlassTextSecondary,
+            tint = if (checked) accent else glass.textSecondary,
             modifier = Modifier.size(12.dp)
         )
         Text(
             text = label,
-            color = if (checked) accent else GlassTextSecondary,
+            color = if (checked) accent else glass.textSecondary,
             fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,

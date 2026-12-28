@@ -85,6 +85,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.ui.screens.TorrentDetailsScreen
 import com.example.ui.theme.AirMountTheme
+import com.example.ui.theme.LocalLiquidGlassPalette
 import com.example.ui.viewmodel.AirMountViewModel
 import com.example.ui.viewmodel.AppTab
 
@@ -113,6 +114,7 @@ private fun AirMountRoot(viewModel: AirMountViewModel, incomingMagnet: String? =
     val trackersByTorrent by viewModel.trackersByTorrent.collectAsStateWithLifecycle()
     val speedHistory by viewModel.torrentSpeedHistory.collectAsStateWithLifecycle()
     val sandboxUsedBytes by viewModel.sandboxUsedBytes.collectAsStateWithLifecycle()
+    val sandboxStorageSnapshot by viewModel.sandboxStorageSnapshot.collectAsStateWithLifecycle()
     val serviceStatus by viewModel.torrentServiceStatus.collectAsStateWithLifecycle()
     val conveyorStatus by viewModel.conveyorStatus.collectAsStateWithLifecycle()
     val pagedFiles by viewModel.pagedFiles.collectAsStateWithLifecycle()
@@ -337,6 +339,11 @@ private fun AirMountRoot(viewModel: AirMountViewModel, incomingMagnet: String? =
                         activeEngineProfile = activeEngineProfile,
                         profileSwitchState = profileSwitchState,
                         onSwitchEngineProfile = { viewModel.switchTorrentEngineProfile(it) },
+                        sandboxStorageSnapshot = sandboxStorageSnapshot,
+                        sandboxLimitMode = prefs.sandboxLimitModeEnum,
+                        sandboxManualLimitMb = prefs.torrentSandboxCapMb,
+                        onApplySandboxStoragePolicy = { mode, mb -> viewModel.applySandboxStoragePolicy(mode, mb) },
+                        onClearSandboxTemp = { viewModel.clearSandboxTemp() },
                         modifier = mod
                     )
                     AppTab.DRIVES -> DrivesScreen(
@@ -484,6 +491,8 @@ private fun AirMountRoot(viewModel: AirMountViewModel, incomingMagnet: String? =
                         onDownloadSubtitlesLastChange = { viewModel.updateDownloadSubtitlesLast(it) },
                         onClearSandboxTemp = { viewModel.clearSandboxTemp() },
                         sandboxUsedBytes = sandboxUsedBytes,
+                        sandboxStorageSnapshot = sandboxStorageSnapshot,
+                        onApplySandboxStoragePolicy = { mode, mb -> viewModel.applySandboxStoragePolicy(mode, mb) },
                         onWakeLockChange = { viewModel.updateWakeLock(it) },
                         onAlwaysAwakeChange = { viewModel.updateAlwaysAwakeMode(it) },
                         onAutoRestartStalledChange = { viewModel.updateAutoRestartStalled(it) },
@@ -495,8 +504,25 @@ private fun AirMountRoot(viewModel: AirMountViewModel, incomingMagnet: String? =
                         activeEngineProfile = activeEngineProfile,
                         profileSwitchState = profileSwitchState,
                         onSwitchEngineProfile = { viewModel.switchTorrentEngineProfile(it) },
-                        onSaveTraditionalSettings = { maxActiveT, maxActiveD, maxPerConn, maxGlobConn, dlKbps, ulKbps, maxSimFiles, pieceSel, seedBeh, seedRatio ->
-                            viewModel.saveTraditionalSettings(maxActiveT, maxActiveD, maxPerConn, maxGlobConn, dlKbps, ulKbps, maxSimFiles, pieceSel, seedBeh, seedRatio)
+                        onSaveTraditionalSettings = { maxActiveT, maxActiveD, maxPerConn, maxGlobConn, dlKbps, ulKbps, maxSimFiles, pieceSel, seedBeh, seedRatio, adaptiveEn, adaptLowPct, adaptHighPct, adaptLowLim, adaptMidLim, adaptHighLim ->
+                            viewModel.saveTraditionalSettings(
+                                maxActiveT,
+                                maxActiveD,
+                                maxPerConn,
+                                maxGlobConn,
+                                dlKbps,
+                                ulKbps,
+                                maxSimFiles,
+                                pieceSel,
+                                seedBeh,
+                                seedRatio,
+                                adaptiveEn,
+                                adaptLowPct,
+                                adaptHighPct,
+                                adaptLowLim,
+                                adaptMidLim,
+                                adaptHighLim
+                            )
                         },
                         pcRemoteState = pcRemoteState,
                         onRemoteEnabledChange = { viewModel.updateRemoteServerEnabled(it) },
@@ -536,7 +562,10 @@ private fun AirMountRoot(viewModel: AirMountViewModel, incomingMagnet: String? =
                         .padding(innerPadding)
                         .windowInsetsPadding(WindowInsets.navigationBars)
                 ) {
-                    NavigationRail(containerColor = Color(0x9E111520)) {
+                    NavigationRail(
+                        containerColor = LocalLiquidGlassPalette.current.railBackground,
+                        contentColor = LocalLiquidGlassPalette.current.textPrimary
+                    ) {
                         AppTab.entries.forEach { tab ->
                             val selected = !explorerOpen && currentTab == tab
                             NavigationRailItem(

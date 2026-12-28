@@ -1,50 +1,157 @@
 package com.example.ui.theme
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
+/**
+ * Dual-theme Liquid Glass token palette consumed by GlassCard, GlassButton,
+ * GlassSegmentedControl, GlassScaffold, LiquidGlassCapsuleDock, and all screens.
+ */
+@Immutable
+data class LiquidGlassPalette(
+    val isDark: Boolean,
+    val baseBackground: Color,
+    val baseGradientBottom: Color,
+    val surfaceTint: Color,
+    val surfaceElevated: Color,
+    val surfaceAlpha: Float,
+    val borderTop: Color,
+    val borderMid: Color,
+    val borderBottom: Color,
+    val sheenTop: Color,
+    val trackBg: Color,
+    val trackBorder: Color,
+    val dockBackground: Color,
+    val railBackground: Color,
+    val orbPrimary: Color,
+    val orbSecondary: Color,
+    val orbTertiary: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val accentCyan: Color,
+    val accentSky: Color,
+    val accentViolet: Color,
+    val accentMagenta: Color,
+    val accentEmerald: Color,
+    val accentAmber: Color,
+    val accentRose: Color,
+    val onAccent: Color,
+    val subtleFill: Color
+)
+
+val DarkLiquidGlassPalette = LiquidGlassPalette(
+    isDark = true,
+    baseBackground = ObsidianBase,
+    baseGradientBottom = NavyDepthMid,
+    surfaceTint = GlassTint,
+    surfaceElevated = GlassTintElevated,
+    surfaceAlpha = 0.64f,
+    borderTop = GlassBorderTop,
+    borderMid = Color(0x2638BDF8),
+    borderBottom = GlassBorderBottom,
+    sheenTop = GlassSheenTop,
+    trackBg = Color(0x18FFFFFF),
+    trackBorder = Color(0x267DD3FC),
+    dockBackground = Color(0xD60A162B),
+    railBackground = Color(0xBA091428),
+    orbPrimary = OrbIndigo,
+    orbSecondary = OrbMagenta,
+    orbTertiary = OrbViolet,
+    textPrimary = GlassTextPrimary,
+    textSecondary = GlassTextSecondary,
+    accentCyan = GlassCyan,
+    accentSky = GlassSky,
+    accentViolet = GlassViolet,
+    accentMagenta = GlassMagenta,
+    accentEmerald = GlassEmerald,
+    accentAmber = GlassAmber,
+    accentRose = GlassRose,
+    onAccent = Color(0xFF031424),
+    subtleFill = Color(0x14FFFFFF)
+)
+
+val LightLiquidGlassPalette = LiquidGlassPalette(
+    isDark = false,
+    baseBackground = LightGlassBase,
+    baseGradientBottom = LightGlassBaseBottom,
+    surfaceTint = LightGlassTint,
+    surfaceElevated = LightGlassTintElevated,
+    surfaceAlpha = 0.72f,
+    borderTop = LightGlassBorderTop,
+    borderMid = LightGlassBorderMid,
+    borderBottom = LightGlassBorderBottom,
+    sheenTop = LightGlassSheenTop,
+    trackBg = Color(0x1A0284C7),
+    trackBorder = Color(0x2E0284C7),
+    dockBackground = Color(0xD9F4F9FF),
+    railBackground = Color(0xCCF1F7FF),
+    orbPrimary = LightOrbCyan,
+    orbSecondary = LightOrbAqua,
+    orbTertiary = LightOrbIndigo,
+    textPrimary = LightGlassTextPrimary,
+    textSecondary = LightGlassTextSecondary,
+    accentCyan = LightGlassCyan,
+    accentSky = LightGlassSky,
+    accentViolet = LightGlassViolet,
+    accentMagenta = LightGlassMagenta,
+    accentEmerald = LightGlassEmerald,
+    accentAmber = LightGlassAmber,
+    accentRose = LightGlassRose,
+    onAccent = Color.White,
+    subtleFill = Color(0x1208142B)
+)
+
+val LocalLiquidGlassPalette = staticCompositionLocalOf { DarkLiquidGlassPalette }
+
+val glassPalette: LiquidGlassPalette
+    @Composable get() = LocalLiquidGlassPalette.current
+
 private val LightColorScheme = lightColorScheme(
-    primary = Color(0xFF0284C7),
+    primary = LightGlassCyan,
     onPrimary = Color.White,
     primaryContainer = AirBlueContainerLight,
-    onPrimaryContainer = Color(0xFF062E6F),
-    secondary = Color(0xFF059669),
+    onPrimaryContainer = Color(0xFF082F49),
+    secondary = LightGlassViolet,
     onSecondary = Color.White,
-    secondaryContainer = AirTealContainerLight,
-    onSecondaryContainer = Color(0xFF003831),
-    tertiary = AirAmber,
+    secondaryContainer = Color(0xFFE0E7FF),
+    onSecondaryContainer = Color(0xFF1E1B4B),
+    tertiary = LightGlassEmerald,
     onTertiary = Color.White,
-    tertiaryContainer = AirAmberContainerLight,
-    onTertiaryContainer = Color(0xFF6B3A00),
-    error = AirRed,
+    tertiaryContainer = AirTealContainerLight,
+    onTertiaryContainer = Color(0xFF064E3B),
+    error = LightGlassRose,
     onError = Color.White,
     errorContainer = AirRedContainerLight,
-    onErrorContainer = Color(0xFF7F1D1D),
-    background = LightBackground,
-    onBackground = LightOnSurface,
-    surface = LightSurface,
-    onSurface = LightOnSurface,
+    onErrorContainer = Color(0xFF881337),
+    background = LightGlassBase,
+    onBackground = LightGlassTextPrimary,
+    surface = LightGlassTintElevated,
+    onSurface = LightGlassTextPrimary,
     surfaceVariant = LightSurfaceVariant,
-    onSurfaceVariant = LightOnSurfaceVariant,
+    onSurfaceVariant = LightGlassTextSecondary,
     outline = LightOutline,
     outlineVariant = LightOutlineVariant
 )
 
 private val DarkColorScheme = darkColorScheme(
     primary = GlassCyan,
-    onPrimary = Color(0xFF041928),
-    primaryContainer = Color(0xFF132D47),
+    onPrimary = Color(0xFF031424),
+    primaryContainer = Color(0xFF0E2F4F),
     onPrimaryContainer = Color(0xFFBAE6FD),
     secondary = GlassViolet,
-    onSecondary = Color(0xFF1F0936),
-    secondaryContainer = Color(0xFF2D1947),
-    onSecondaryContainer = Color(0xFFE9D5FF),
+    onSecondary = Color(0xFF11123B),
+    secondaryContainer = Color(0xFF1E2457),
+    onSecondaryContainer = Color(0xFFE0E7FF),
     tertiary = GlassEmerald,
     onTertiary = Color(0xFF03281D),
     tertiaryContainer = Color(0xFF0B3529),
@@ -76,16 +183,21 @@ fun AirMountTheme(
     themeMode: String = "DARK",
     content: @Composable () -> Unit
 ) {
-    val darkTheme = when (themeMode) {
+    val systemDark = isSystemInDarkTheme()
+    val darkTheme = when (themeMode.uppercase()) {
         "LIGHT" -> false
-        else -> true // Default Liquid Glass Dark Mode
+        "SYSTEM" -> systemDark
+        else -> true
     }
     val colors = if (darkTheme) DarkColorScheme else LightColorScheme
+    val palette = if (darkTheme) DarkLiquidGlassPalette else LightLiquidGlassPalette
 
-    MaterialTheme(
-        colorScheme = colors,
-        typography = AirMountTypography,
-        shapes = AirMountShapes,
-        content = content
-    )
+    CompositionLocalProvider(LocalLiquidGlassPalette provides palette) {
+        MaterialTheme(
+            colorScheme = colors,
+            typography = AirMountTypography,
+            shapes = AirMountShapes,
+            content = content
+        )
+    }
 }

@@ -4,14 +4,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,7 +23,9 @@ import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -44,31 +44,23 @@ import androidx.compose.ui.unit.sp
 import com.example.data.DashboardProgressSummary
 import com.example.data.DriveEntity
 import com.example.data.DriveProtocol
+import com.example.data.FileLifecycleStage
 import com.example.data.TorrentEntity
 import com.example.data.TorrentProgressMetrics
 import com.example.data.TorrentState
 import com.example.data.TransferEntity
 import com.example.data.TransferStatus
 import com.example.data.deduplicateTransfers
-import com.example.ui.components.ActiveTaskBanner
-import com.example.ui.components.formatBytes
-import com.example.ui.components.GlassBadge
-import com.example.ui.components.GlassIconSquircle
-import com.example.ui.components.GlowingProgressBar
-import com.example.ui.components.LiquidGlassCard
-import com.example.ui.theme.GlassAmber
-import com.example.ui.theme.GlassCyan
-import com.example.ui.theme.GlassEmerald
-import com.example.ui.theme.GlassMagenta
-import com.example.ui.theme.GlassRose
-import com.example.ui.theme.GlassTextPrimary
-import com.example.ui.theme.GlassTextSecondary
-import androidx.compose.material.icons.outlined.WarningAmber
-import com.example.data.FileLifecycleStage
-import com.example.ui.theme.GlassViolet
 import com.example.torrent.ProfileSwitchState
 import com.example.torrent.TorrentEngineProfile
+import com.example.ui.components.ActiveTaskBanner
 import com.example.ui.components.EngineProfileToggleBar
+import com.example.ui.components.GlassBadge
+import com.example.ui.components.GlassCard
+import com.example.ui.components.GlassIconSquircle
+import com.example.ui.components.GlowingProgressBar
+import com.example.ui.components.formatBytes
+import com.example.ui.theme.LocalLiquidGlassPalette
 import com.example.workers.UploadSchedulerState
 import java.util.Locale
 
@@ -96,8 +88,14 @@ fun DashboardScreen(
     activeEngineProfile: TorrentEngineProfile = TorrentEngineProfile.SEQUENTIAL,
     profileSwitchState: ProfileSwitchState = ProfileSwitchState.Idle,
     onSwitchEngineProfile: (TorrentEngineProfile) -> Unit = {},
+    sandboxStorageSnapshot: com.example.torrent.SandboxStorageSnapshot? = null,
+    sandboxLimitMode: com.example.torrent.SandboxLimitMode = com.example.torrent.SandboxLimitMode.AUTOMATIC,
+    sandboxManualLimitMb: Int = sandboxCapGb * 1024,
+    onApplySandboxStoragePolicy: (com.example.torrent.SandboxLimitMode, Int) -> Unit = { _, _ -> },
+    onClearSandboxTemp: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val glass = LocalLiquidGlassPalette.current
     val activeTorrents = remember(torrents) {
         torrents.filter {
             it.stateEnum !in listOf(TorrentState.COMPLETED) &&
@@ -143,14 +141,14 @@ fun DashboardScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "UK Uploader 2",
-                        color = GlassTextPrimary,
-                        fontSize = 24.sp,
+                        text = "AirDrive Lite",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = glass.textPrimary,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = if (altLimitsActive) "Turtle Mode • Alt Speed Caps" else "Full Speed • Cloud Engine Active",
-                        color = if (altLimitsActive) GlassAmber else GlassTextSecondary,
+                        color = if (altLimitsActive) glass.accentAmber else glass.textSecondary,
                         fontSize = 12.sp
                     )
                 }
@@ -185,8 +183,8 @@ fun DashboardScreen(
         // Persistent Overall Pipeline Progress (backed strictly by Room records)
         if (progressSummary.totalFiles > 0) {
             item(key = "overall_pipeline_progress") {
-                LiquidGlassCard(
-                    accentGlow = GlassCyan,
+                GlassCard(
+                    accentGlow = glass.accentCyan,
                     modifier = Modifier.fillMaxWidth().testTag("dashboard_pipeline_card")
                 ) {
                     Column(
@@ -200,60 +198,57 @@ fun DashboardScreen(
                         ) {
                             Text(
                                 text = "Pipeline Progress",
-                                color = GlassTextPrimary,
+                                color = glass.textPrimary,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                             GlassBadge(
                                 text = "${progressSummary.uploadedFiles}/${progressSummary.totalFiles} Verified",
-                                accent = if (progressSummary.failedFiles + progressSummary.conflictFiles > 0) GlassRose else GlassEmerald
+                                accent = if (progressSummary.failedFiles + progressSummary.conflictFiles > 0) glass.accentRose else glass.accentEmerald
                             )
                         }
-                        // Download Progress Row
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(
                                     text = "Downloaded (${progressSummary.downloadedFiles}/${progressSummary.totalFiles})",
-                                    color = GlassTextSecondary,
+                                    color = glass.textSecondary,
                                     fontSize = 11.sp
                                 )
                                 Text(
                                     text = "${String.format(Locale.US, "%.1f", progressSummary.dlBytePercent)}% • ${formatBytes(progressSummary.downloadedBytes)} / ${formatBytes(progressSummary.totalBytes)}",
-                                    color = GlassCyan,
-                                    fontSize = 11.sp,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = glass.accentCyan,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
                             GlowingProgressBar(
                                 progress = progressSummary.dlByteFraction,
                                 height = 6.dp,
-                                startColor = GlassCyan,
-                                endColor = GlassViolet
+                                startColor = glass.accentCyan,
+                                endColor = glass.accentViolet
                             )
                         }
-                        // Upload Progress Row
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(
                                     text = "Uploaded & Verified (${progressSummary.uploadedFiles}/${progressSummary.totalFiles})",
-                                    color = GlassTextSecondary,
+                                    color = glass.textSecondary,
                                     fontSize = 11.sp
                                 )
                                 Text(
                                     text = "${String.format(Locale.US, "%.1f", progressSummary.ulBytePercent)}% • ${formatBytes(progressSummary.uploadedBytes)} / ${formatBytes(progressSummary.totalBytes)}",
-                                    color = GlassMagenta,
-                                    fontSize = 11.sp,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = glass.accentMagenta,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
                             GlowingProgressBar(
                                 progress = progressSummary.ulByteFraction,
                                 height = 6.dp,
-                                startColor = GlassViolet,
-                                endColor = GlassMagenta
+                                startColor = glass.accentViolet,
+                                endColor = glass.accentMagenta
                             )
                         }
-                        // Status Counts & Concurrent Upload Slots Badge
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -261,11 +256,11 @@ fun DashboardScreen(
                         ) {
                             GlassBadge(
                                 "Uploading ${uploadSchedulerState.activeCount} / ${uploadSchedulerState.effectiveMaxConcurrency} slots",
-                                if (uploadSchedulerState.activeCount > 0) GlassMagenta else GlassTextSecondary
+                                if (uploadSchedulerState.activeCount > 0) glass.accentMagenta else glass.textSecondary
                             )
                             val waiting = maxOf(uploadSchedulerState.waitingCount, progressSummary.waitingUploadCount)
-                            GlassBadge("Waiting: $waiting", GlassAmber)
-                            GlassBadge("Uploaded: ${progressSummary.uploadedFiles}", GlassEmerald)
+                            GlassBadge("Waiting: $waiting", glass.accentAmber)
+                            GlassBadge("Uploaded: ${progressSummary.uploadedFiles}", glass.accentEmerald)
                         }
                         if (progressSummary.failedFiles + progressSummary.conflictFiles > 0) {
                             Row(
@@ -273,10 +268,10 @@ fun DashboardScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 if (progressSummary.failedFiles > 0) {
-                                    GlassBadge("Failed ${progressSummary.failedFiles}", GlassRose)
+                                    GlassBadge("Failed ${progressSummary.failedFiles}", glass.accentRose)
                                 }
                                 if (progressSummary.conflictFiles > 0) {
-                                    GlassBadge("Conflict ${progressSummary.conflictFiles}", GlassRose)
+                                    GlassBadge("Conflict ${progressSummary.conflictFiles}", glass.accentRose)
                                 }
                             }
                         }
@@ -285,8 +280,8 @@ fun DashboardScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(GlassAmber.copy(alpha = 0.14f))
-                                    .border(0.7.dp, GlassAmber.copy(alpha = 0.40f), RoundedCornerShape(10.dp))
+                                    .background(glass.accentAmber.copy(alpha = 0.14f))
+                                    .border(0.7.dp, glass.accentAmber.copy(alpha = 0.40f), RoundedCornerShape(10.dp))
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -294,12 +289,12 @@ fun DashboardScreen(
                                 Icon(
                                     imageVector = Icons.Outlined.WarningAmber,
                                     contentDescription = "Adaptive throttle active",
-                                    tint = GlassAmber,
+                                    tint = glass.accentAmber,
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Text(
                                     text = uploadSchedulerState.throttleReason.label,
-                                    color = GlassAmber,
+                                    color = glass.accentAmber,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
@@ -321,7 +316,7 @@ fun DashboardScreen(
                         value = "${formatBytes(totalDlBps)}/s",
                         subtitle = if (activeDlCap > 0) "Cap: $activeDlCap KiB/s" else "Unlimited",
                         icon = Icons.Outlined.Download,
-                        accent = GlassCyan,
+                        accent = glass.accentCyan,
                         onClick = onOpenSpeedSettings,
                         modifier = Modifier.weight(1f).testTag("hero_dl_card")
                     )
@@ -330,7 +325,7 @@ fun DashboardScreen(
                         value = "${formatBytes(totalUlBps)}/s",
                         subtitle = if (activeUlCap > 0) "Cap: $activeUlCap KiB/s" else "Unlimited",
                         icon = Icons.Outlined.Upload,
-                        accent = GlassMagenta,
+                        accent = glass.accentMagenta,
                         onClick = onOpenSpeedSettings,
                         modifier = Modifier.weight(1f).testTag("hero_ul_card")
                     )
@@ -340,12 +335,12 @@ fun DashboardScreen(
                     HeroMetricCard(
                         title = "Local Storage",
                         value = formatBytes(sandboxUsedBytes),
-                        subtitle = "of ${sandboxCapGb} GB$freeNote",
+                        subtitle = "of $sandboxCapGb GB$freeNote",
                         icon = Icons.Outlined.Storage,
-                        accent = GlassEmerald,
+                        accent = glass.accentEmerald,
                         progress = localProgress,
-                        progressStart = GlassEmerald,
-                        progressEnd = GlassCyan,
+                        progressStart = glass.accentEmerald,
+                        progressEnd = glass.accentCyan,
                         onClick = onGoToDrives,
                         modifier = Modifier.weight(1f).testTag("hero_local_card")
                     )
@@ -354,10 +349,10 @@ fun DashboardScreen(
                         value = if (cloudTotal > 0L) formatBytes(cloudUsed) else "Tap to sync",
                         subtitle = if (cloudTotal > 0L) "of ${formatBytes(cloudTotal)}" else (teraBoxDrive?.name ?: "No cloud drive"),
                         icon = Icons.Outlined.CloudUpload,
-                        accent = GlassViolet,
+                        accent = glass.accentViolet,
                         progress = if (cloudTotal > 0L) cloudProgress else null,
-                        progressStart = GlassCyan,
-                        progressEnd = GlassViolet,
+                        progressStart = glass.accentCyan,
+                        progressEnd = glass.accentViolet,
                         onClick = onGoToDrives,
                         modifier = Modifier.weight(1f).testTag("hero_cloud_card")
                     )
@@ -365,11 +360,25 @@ fun DashboardScreen(
             }
         }
 
+        // Liquid Glass Sandbox Storage Controller
+        if (sandboxStorageSnapshot != null) {
+            item {
+                com.example.ui.components.SandboxStorageControllerCard(
+                    snapshot = sandboxStorageSnapshot,
+                    configuredMode = sandboxLimitMode,
+                    configuredManualLimitMb = sandboxManualLimitMb,
+                    onApply = onApplySandboxStoragePolicy,
+                    onClearSandboxTemp = onClearSandboxTemp,
+                    tagPrefix = "dashboard_sandbox_ctrl"
+                )
+            }
+        }
+
         // Active Downloads Preview
         item {
-            LiquidGlassCard(
+            GlassCard(
                 onClick = onGoToDownloads,
-                accentGlow = GlassCyan,
+                accentGlow = glass.accentCyan,
                 modifier = Modifier.fillMaxWidth().testTag("dashboard_downloads_card")
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -379,19 +388,19 @@ fun DashboardScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            GlassIconSquircle(Icons.Outlined.Download, GlassCyan, size = 36.dp, iconSize = 18.dp)
+                            GlassIconSquircle(Icons.Outlined.Download, glass.accentCyan, size = 36.dp, iconSize = 18.dp)
                             Spacer(Modifier.width(10.dp))
                             Column {
-                                Text("Active Downloads", color = GlassTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                Text("${activeTorrents.size} in queue", color = GlassTextSecondary, fontSize = 11.sp)
+                                Text("Active Downloads", color = glass.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                Text("${activeTorrents.size} in queue", color = glass.textSecondary, fontSize = 11.sp)
                             }
                         }
-                        GlassBadge(if (activeTorrents.isEmpty()) "Idle" else "View All", GlassCyan)
+                        GlassBadge(if (activeTorrents.isEmpty()) "Idle" else "View All", glass.accentCyan)
                     }
                     if (activeTorrents.isEmpty()) {
                         Text(
                             "No active torrent downloads. Tap to add a magnet or .torrent file.",
-                            color = GlassTextSecondary,
+                            color = glass.textSecondary,
                             fontSize = 12.sp
                         )
                     } else {
@@ -408,7 +417,7 @@ fun DashboardScreen(
                                 ) {
                                     Text(
                                         t.name,
-                                        color = GlassTextPrimary,
+                                        color = glass.textPrimary,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
@@ -422,23 +431,23 @@ fun DashboardScreen(
                                         } else {
                                             "${(dlFrac * 100).toInt()}%"
                                         },
-                                        color = GlassCyan,
-                                        fontSize = 11.sp,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = glass.accentCyan,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
                                 if (liveDlName.isNotBlank()) {
                                     Text(
                                         text = "Downloading: $liveDlName (${((m?.liveDownloadingProgress ?: 0f) * 100f).toInt()}%)",
-                                        color = GlassTextSecondary,
+                                        color = glass.textSecondary,
                                         fontSize = 10.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                GlowingProgressBar(dlFrac, height = 5.dp, startColor = GlassCyan, endColor = GlassViolet)
+                                GlowingProgressBar(dlFrac, height = 5.dp, startColor = glass.accentCyan, endColor = glass.accentViolet)
                                 if (t.downloadToCloud) {
-                                    GlowingProgressBar(ulFrac, height = 4.dp, startColor = GlassViolet, endColor = GlassMagenta)
+                                    GlowingProgressBar(ulFrac, height = 4.dp, startColor = glass.accentViolet, endColor = glass.accentMagenta)
                                 }
                             }
                         }
@@ -447,13 +456,13 @@ fun DashboardScreen(
             }
         }
 
-        // Active Cloud Uploads Preview (per-slot live progress bars)
+        // Active Cloud Uploads Preview
         item {
             val activeSlots = uploadSchedulerState.activeSlots
             val waitingSlots = maxOf(uploadSchedulerState.waitingCount, progressSummary.waitingUploadCount)
-            LiquidGlassCard(
+            GlassCard(
                 onClick = onGoToUploads,
-                accentGlow = GlassViolet,
+                accentGlow = glass.accentViolet,
                 modifier = Modifier.fillMaxWidth().testTag("dashboard_uploads_card")
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -463,13 +472,13 @@ fun DashboardScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            GlassIconSquircle(Icons.Outlined.SwapVert, GlassViolet, size = 36.dp, iconSize = 18.dp)
+                            GlassIconSquircle(Icons.Outlined.SwapVert, glass.accentViolet, size = 36.dp, iconSize = 18.dp)
                             Spacer(Modifier.width(10.dp))
                             Column {
-                                Text("Cloud Uploads", color = GlassTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Cloud Uploads", color = glass.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                                 Text(
                                     "Uploading ${activeSlots.size} / ${uploadSchedulerState.effectiveMaxConcurrency} slots • Waiting: $waitingSlots",
-                                    color = GlassTextSecondary,
+                                    color = glass.textSecondary,
                                     fontSize = 11.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -478,7 +487,7 @@ fun DashboardScreen(
                         }
                         GlassBadge(
                             if (activeSlots.isNotEmpty() || activeUploads.isNotEmpty()) "Uploading" else "Idle",
-                            if (activeSlots.isNotEmpty() || activeUploads.isNotEmpty()) GlassMagenta else GlassEmerald
+                            if (activeSlots.isNotEmpty() || activeUploads.isNotEmpty()) glass.accentMagenta else glass.accentEmerald
                         )
                     }
                     if (activeSlots.isNotEmpty()) {
@@ -496,7 +505,7 @@ fun DashboardScreen(
                                 ) {
                                     Text(
                                         text = slot.fileName,
-                                        color = GlassTextPrimary,
+                                        color = glass.textPrimary,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
@@ -506,8 +515,8 @@ fun DashboardScreen(
                                     Spacer(Modifier.width(8.dp))
                                     Text(
                                         text = "$stageLabel • ${(slot.progressFraction * 100f).toInt()}%",
-                                        color = if (stageLabel == "Verifying") GlassEmerald else GlassMagenta,
-                                        fontSize = 11.sp,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (stageLabel == "Verifying") glass.accentEmerald else glass.accentMagenta,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         softWrap = false
@@ -516,19 +525,19 @@ fun DashboardScreen(
                                 GlowingProgressBar(
                                     progress = slot.progressFraction,
                                     height = 5.dp,
-                                    startColor = if (stageLabel == "Verifying") GlassEmerald else GlassViolet,
-                                    endColor = if (stageLabel == "Verifying") GlassCyan else GlassMagenta
+                                    startColor = if (stageLabel == "Verifying") glass.accentEmerald else glass.accentViolet,
+                                    endColor = if (stageLabel == "Verifying") glass.accentCyan else glass.accentMagenta
                                 )
                             }
                         }
                     } else if (activeUploads.isEmpty()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.VerifiedUser, contentDescription = null, tint = GlassEmerald, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Outlined.VerifiedUser, contentDescription = null, tint = glass.accentEmerald, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 if (waitingSlots > 0) "Waiting for next upload slot ($waitingSlots queued)."
                                 else "All queued cloud uploads verified and complete.",
-                                color = GlassTextSecondary,
+                                color = glass.textSecondary,
                                 fontSize = 12.sp
                             )
                         }
@@ -543,7 +552,7 @@ fun DashboardScreen(
                                 ) {
                                     Text(
                                         u.fileName,
-                                        color = GlassTextPrimary,
+                                        color = glass.textPrimary,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
@@ -553,14 +562,14 @@ fun DashboardScreen(
                                     Spacer(Modifier.width(8.dp))
                                     Text(
                                         "$stageLabel • ${(u.progressFraction * 100).toInt()}%",
-                                        color = GlassMagenta,
-                                        fontSize = 11.sp,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = glass.accentMagenta,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         softWrap = false
                                     )
                                 }
-                                GlowingProgressBar(u.progressFraction, height = 5.dp, startColor = GlassViolet, endColor = GlassMagenta)
+                                GlowingProgressBar(u.progressFraction, height = 5.dp, startColor = glass.accentViolet, endColor = glass.accentMagenta)
                             }
                         }
                     }
@@ -579,11 +588,12 @@ private fun HeroMetricCard(
     accent: Color,
     progress: Float? = null,
     progressStart: Color = accent,
-    progressEnd: Color = GlassViolet,
+    progressEnd: Color = LocalLiquidGlassPalette.current.accentViolet,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    LiquidGlassCard(
+    val glass = LocalLiquidGlassPalette.current
+    GlassCard(
         accentGlow = accent,
         onClick = onClick,
         modifier = modifier
@@ -597,13 +607,22 @@ private fun HeroMetricCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(title, color = GlassTextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    title,
+                    color = glass.textSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(6.dp))
                 GlassIconSquircle(icon, accent, size = 30.dp, iconSize = 16.dp)
             }
             Text(
                 text = value,
-                color = GlassTextPrimary,
-                fontSize = 24.sp,
+                color = glass.textPrimary,
+                fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -613,7 +632,7 @@ private fun HeroMetricCard(
             }
             Text(
                 text = subtitle,
-                color = GlassTextSecondary,
+                color = glass.textSecondary,
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -628,15 +647,16 @@ fun TurtleModeTogglePill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val glass = LocalLiquidGlassPalette.current
     val shape = RoundedCornerShape(50)
-    val accent = if (active) GlassAmber else GlassEmerald
+    val accent = if (active) glass.accentAmber else glass.accentEmerald
     Row(
         modifier = modifier
             .minimumInteractiveComponentSize()
             .clip(shape)
             .background(
                 Brush.linearGradient(
-                    listOf(accent.copy(alpha = 0.24f), accent.copy(alpha = 0.10f))
+                    listOf(accent.copy(alpha = if (glass.isDark) 0.24f else 0.16f), accent.copy(alpha = if (glass.isDark) 0.10f else 0.08f))
                 ),
                 shape
             )

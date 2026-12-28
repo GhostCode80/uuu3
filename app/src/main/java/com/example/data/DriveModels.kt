@@ -546,6 +546,7 @@ data class AppPreferences(
     val defaultReadOnly: Boolean = false,
     val autoMountOnStartup: Boolean = true,
     val globalCacheLimitMb: Int = 512,
+    val sandboxLimitMode: String = "AUTOMATIC", // AUTOMATIC or MANUAL
     val torrentSandboxCapGb: Int = 6,
     val torrentSandboxCapMb: Int = 6656, // 6.5 GB default for ~10 GB free storage
     val srtfWindowSize: Int = 4, // 4-episode parallel window for <1 GB files when <55% full
@@ -564,6 +565,12 @@ data class AppPreferences(
     val traditionalDownloadLimitKbps: Int = 0, // 0 = Unlimited
     val traditionalUploadLimitKbps: Int = 0,   // 0 = Unlimited
     val traditionalMaxSimultaneousFiles: Int = 0, // 0 = All eligible files simultaneously
+    val traditionalAdaptiveBufferEnabled: Boolean = true,
+    val traditionalAdaptiveLowThresholdPct: Int = 60,
+    val traditionalAdaptiveHighThresholdPct: Int = 80,
+    val traditionalAdaptiveLowLimit: Int = 6,
+    val traditionalAdaptiveMidLimit: Int = 2,
+    val traditionalAdaptiveHighLimit: Int = 1,
     val traditionalPieceSelection: String = "RAREST_FIRST", // RAREST_FIRST or SEQUENTIAL
     val traditionalSeedingBehavior: String = "STOP_AFTER_COMPLETE", // STOP_AFTER_COMPLETE, SEED_TO_RATIO, KEEP_SEEDING
     val traditionalSeedRatioLimit: Float = 1.0f,
@@ -637,6 +644,9 @@ data class AppPreferences(
     val effectiveSandboxCapGbFloat: Float
         get() = torrentSandboxCapMb / 1024f
 
+    val sandboxLimitModeEnum: com.example.torrent.SandboxLimitMode
+        get() = com.example.torrent.SandboxLimitMode.fromStored(sandboxLimitMode)
+
     val torrentEngineProfileEnum: com.example.torrent.TorrentEngineProfile
         get() = com.example.torrent.TorrentEngineProfile.fromStored(torrentEngineProfile)
 
@@ -645,4 +655,17 @@ data class AppPreferences(
 
     val traditionalSeedingBehaviorEnum: com.example.torrent.TraditionalSeedingBehavior
         get() = com.example.torrent.TraditionalSeedingBehavior.fromStored(traditionalSeedingBehavior)
+
+    val traditionalAdaptivePolicy: com.example.torrent.TraditionalScheduler.AdaptivePolicy
+        get() = com.example.torrent.TraditionalScheduler.AdaptivePolicy(
+            enabled = traditionalAdaptiveBufferEnabled,
+            lowThresholdRatio = (traditionalAdaptiveLowThresholdPct / 100f).coerceIn(0.10f, 0.90f),
+            highThresholdRatio = (traditionalAdaptiveHighThresholdPct / 100f).coerceIn(
+                ((traditionalAdaptiveLowThresholdPct + 5).coerceAtMost(99)) / 100f,
+                0.99f
+            ),
+            lowLimit = traditionalAdaptiveLowLimit.coerceIn(1, 50),
+            midLimit = traditionalAdaptiveMidLimit.coerceIn(1, 50),
+            highLimit = traditionalAdaptiveHighLimit.coerceIn(1, 50)
+        )
 }

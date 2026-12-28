@@ -244,7 +244,18 @@ class ReconcileWorker(
         remotePath: String
     ): String {
         val transferId = "tor_tx_${t.infoHash.lowercase()}_${f.fileIndex}"
-        val existing = db.transferDao().getById(transferId)
+        val existingById = db.transferDao().getById(transferId)
+        val existing = existingById ?: db.transferDao().findLatestActiveOrCompletedByTarget(driveId, remotePath)?.takeIf {
+            com.example.torrent.TorrentIdentityHelper.isMatchingTorrentTransfer(
+                existing = it,
+                expectedTransferId = transferId,
+                expectedSourcePath = localFile.absolutePath,
+                expectedTargetDriveId = driveId,
+                expectedTargetPath = remotePath,
+                expectedSizeBytes = f.sizeBytes,
+                expectedFileIndex = f.fileIndex
+            )
+        }
         if (existing != null) return existing.id
         db.transferDao().upsert(
             TransferEntity(

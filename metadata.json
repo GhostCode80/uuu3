@@ -1,6 +1,6 @@
 {
-  "name": "Remix jj uploader",
-  "description": "Mount WebDAV, FTP, HTTP, Android SAF folders, and local drives as unified disks with in-place editing, live transfer queue, offline cache, and system Files integration.",
+  "name": "AirDrive Lite",
+  "description": "Cloud drive manager and dual-profile BitTorrent engine (Sequential & Traditional) with live profile switching, TeraBox cloud sync, remote verification, and unified file explorer.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

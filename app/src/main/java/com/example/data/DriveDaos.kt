@@ -67,6 +67,18 @@ interface TransferDao {
         updatedAt: Long = System.currentTimeMillis()
     )
 
+    @Query(
+        """
+        SELECT * FROM transfers
+        WHERE targetDriveId = :targetDriveId
+          AND targetPath = :targetPath
+          AND status IN ('QUEUED', 'RUNNING', 'COMPLETED')
+        ORDER BY updatedAtMs DESC
+        LIMIT 1
+        """
+    )
+    suspend fun findLatestActiveOrCompletedByTarget(targetDriveId: String, targetPath: String): TransferEntity?
+
     @Query("DELETE FROM transfers WHERE targetDriveId = :targetDriveId AND targetPath = :targetPath AND status IN ('FAILED', 'CANCELLED') AND id != :keepId")
     suspend fun deleteDuplicateFailures(targetDriveId: String, targetPath: String, keepId: String)
 
@@ -347,7 +359,7 @@ interface TorrentDao {
     @Query("UPDATE torrents SET engineProfile = :profile WHERE id = :id")
     suspend fun setEngineProfile(id: String, profile: String)
 
-    @Query("UPDATE torrents SET engineProfile = :profile WHERE state IN ('QUEUED', 'FETCHING_METADATA', 'DOWNLOADING', 'WAITING_SPACE', 'PAUSED', 'PAUSED_BUFFER', 'SEEDING')")
+    @Query("UPDATE torrents SET engineProfile = :profile WHERE state IN ('QUEUED', 'METADATA', 'DOWNLOADING', 'PAUSED_CAP', 'UPLOADING', 'PAUSED')")
     suspend fun setEngineProfileForAllActive(profile: String)
 
     @Query("DELETE FROM torrents WHERE id = :id")

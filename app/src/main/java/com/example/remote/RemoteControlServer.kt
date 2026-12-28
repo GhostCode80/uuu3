@@ -523,6 +523,10 @@ class RemoteControlServer(
             sendJsonError(output, 400, "Uploaded file is not a valid .torrent metadata file")
             return
         }
+        val hash = com.example.torrent.TorrentIdentityHelper.extractSupportedV1Hash(ti) ?: run {
+            sendJsonError(output, 400, "Pure BitTorrent v2 (.torrent without SHA-1 v1 hash) is not yet supported")
+            return
+        }
 
         val id = "tor_${UUID.randomUUID().toString().take(8)}"
         val stored = TorrentFileStorage.writeCachedBytes(app, id, fileBytes) ?: run {
@@ -534,7 +538,6 @@ class RemoteControlServer(
         val requestedDriveId = parts["targetDriveId"]?.textValue()?.trim().orEmpty()
         val cloudPath = sanitizeCloudPath(parts["cloudPath"]?.textValue().orEmpty())
         val targetDrive = resolveTargetCloudDrive(requestedDriveId)
-        val hash = ti.infoHash().toHex().lowercase()
         val resolvedName = labelOverride.ifBlank { ti.name().ifBlank { "Torrent File" } }
 
         app.database.torrentDao().upsert(

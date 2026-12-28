@@ -78,14 +78,7 @@ import com.example.ui.components.GlowingProgressBar
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.theme.AirAmber
 import com.example.ui.theme.AirTeal
-import com.example.ui.theme.GlassAmber
-import com.example.ui.theme.GlassCyan
-import com.example.ui.theme.GlassEmerald
-import com.example.ui.theme.GlassMagenta
-import com.example.ui.theme.GlassRose
-import com.example.ui.theme.GlassTextPrimary
-import com.example.ui.theme.GlassTextSecondary
-import com.example.ui.theme.GlassViolet
+import com.example.ui.theme.LocalLiquidGlassPalette
 import com.example.ui.viewmodel.SyncCompareState
 
 private enum class TransferFilter(val label: String) {
@@ -148,7 +141,7 @@ fun TransfersScreen(
             ) {
                 item {
                     LiquidGlassCard(
-                        accentGlow = GlassViolet,
+                        accentGlow = LocalLiquidGlassPalette.current.accentViolet,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -320,12 +313,13 @@ private fun TransferRowCard(
     onCancel: () -> Unit,
     onRetry: () -> Unit
 ) {
+    val glass = LocalLiquidGlassPalette.current
     val status = transfer.statusEnum
     val statusColor = when (status) {
-        TransferStatus.COMPLETED -> GlassEmerald
-        TransferStatus.RUNNING, TransferStatus.QUEUED -> GlassMagenta
-        TransferStatus.FAILED -> GlassRose
-        TransferStatus.CANCELLED -> GlassAmber
+        TransferStatus.COMPLETED -> glass.accentEmerald
+        TransferStatus.RUNNING, TransferStatus.QUEUED -> glass.accentMagenta
+        TransferStatus.FAILED -> glass.accentRose
+        TransferStatus.CANCELLED -> glass.accentAmber
     }
     val typeIcon = when (transfer.typeEnum) {
         TransferType.UPLOAD -> Icons.Filled.ArrowUpward
@@ -354,14 +348,14 @@ private fun TransferRowCard(
                     Text(
                         text = transfer.fileName,
                         style = MaterialTheme.typography.titleSmall,
-                        color = GlassTextPrimary,
+                        color = glass.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "${transfer.sourceDriveLabel} → ${transfer.targetDriveLabel}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = GlassTextSecondary,
+                        color = glass.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -371,7 +365,7 @@ private fun TransferRowCard(
 
             if (isStalledRecovering) {
                 Spacer(Modifier.height(6.dp))
-                GlassBadge(text = "Stalled — Auto-restarting...", accent = GlassAmber)
+                GlassBadge(text = "Stalled — Auto-restarting...", accent = glass.accentAmber)
             }
 
             Spacer(Modifier.height(10.dp))
@@ -379,8 +373,8 @@ private fun TransferRowCard(
             if (status == TransferStatus.RUNNING || status == TransferStatus.QUEUED) {
                 GlowingProgressBar(
                     progress = transfer.progressFraction,
-                    startColor = GlassCyan,
-                    endColor = GlassMagenta
+                    startColor = glass.accentCyan,
+                    endColor = glass.accentMagenta
                 )
                 Spacer(Modifier.height(6.dp))
             }

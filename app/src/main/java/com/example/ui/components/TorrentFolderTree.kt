@@ -51,16 +51,7 @@ import com.example.data.TorrentFileEntity
 import com.example.data.TorrentFilePriority
 import com.example.data.naturalCompare
 import com.example.protocol.TeraBoxCloudProvider
-import com.example.ui.theme.AirAmber
-import com.example.ui.theme.AirTeal
-import com.example.ui.theme.GlassAmber
-import com.example.ui.theme.GlassCyan
-import com.example.ui.theme.GlassEmerald
-import com.example.ui.theme.GlassMagenta
-import com.example.ui.theme.GlassRose
-import com.example.ui.theme.GlassTextPrimary
-import com.example.ui.theme.GlassTextSecondary
-import com.example.ui.theme.GlassViolet
+import com.example.ui.theme.LocalLiquidGlassPalette
 
 private sealed class TreeRow(val key: String, val depth: Int) {
     class FolderRow(
@@ -185,6 +176,7 @@ fun TorrentFolderTreeList(
     onOpenLocalFile: (TorrentFileEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val glass = LocalLiquidGlassPalette.current
     val expandedState = remember(torrent.id) { mutableStateMapOf<String, Boolean>() }
     val rows = remember(files, expandedState.toMap()) {
         buildVisibleTreeRows(files, expandedState)
@@ -204,7 +196,7 @@ fun TorrentFolderTreeList(
                             .padding(start = indent)
                             .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color.White.copy(alpha = 0.06f))
+                            .background(glass.subtleFill)
                             .clickable {
                                 expandedState[row.folderPath] = !row.expanded
                             }
@@ -216,13 +208,13 @@ fun TorrentFolderTreeList(
                         Icon(
                             imageVector = if (row.expanded) Icons.Filled.FolderOpen else Icons.Filled.Folder,
                             contentDescription = if (row.expanded) "Collapse folder" else "Expand folder",
-                            tint = GlassAmber,
+                            tint = glass.accentAmber,
                             modifier = Modifier.size(18.dp)
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = row.folderName,
-                                color = GlassTextPrimary,
+                                color = glass.textPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
@@ -234,7 +226,7 @@ fun TorrentFolderTreeList(
                                 } else {
                                     "${row.fileCount} files • DL ${row.downloadedCount} • ${formatBytes(row.totalBytes)}"
                                 },
-                                color = GlassTextSecondary,
+                                color = glass.textSecondary,
                                 fontSize = 10.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -243,7 +235,7 @@ fun TorrentFolderTreeList(
                         Icon(
                             imageVector = if (row.expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                             contentDescription = if (row.expanded) "Collapse" else "Expand",
-                            tint = GlassTextSecondary,
+                            tint = glass.textSecondary,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -256,21 +248,21 @@ fun TorrentFolderTreeList(
                     val isPadding = f.isEffectivePadding
                     val exceedsTeraBoxLimit = isTeraBoxTarget && f.sizeBytes > TeraBoxCloudProvider.MAX_SINGLE_FILE_BYTES
                     val stageColor = when {
-                        exceedsTeraBoxLimit -> GlassRose
-                        isPadding -> GlassTextSecondary
-                        isSkipped -> GlassTextSecondary
+                        exceedsTeraBoxLimit -> glass.accentRose
+                        isPadding -> glass.textSecondary
+                        isSkipped -> glass.textSecondary
                         else -> stageAccentColor(stage)
                     }
                     val borderColor = when {
-                        stage == FileLifecycleStage.REMOTE_CONFLICT || f.quarantined || exceedsTeraBoxLimit -> GlassRose.copy(alpha = 0.7f)
-                        f.isFastestNext && !f.isDownloadDoneOrLater -> GlassCyan
-                        f.isStalled -> GlassAmber.copy(alpha = 0.7f)
-                        else -> Color.White.copy(alpha = 0.08f)
+                        stage == FileLifecycleStage.REMOTE_CONFLICT || f.quarantined || exceedsTeraBoxLimit -> glass.accentRose.copy(alpha = 0.7f)
+                        f.isFastestNext && !f.isDownloadDoneOrLater -> glass.accentCyan
+                        f.isStalled -> glass.accentAmber.copy(alpha = 0.7f)
+                        else -> glass.borderBottom
                     }
 
                     Surface(
-                        color = if (f.isFastestNext && !f.isDownloadDoneOrLater) GlassCyan.copy(alpha = 0.12f)
-                        else Color.White.copy(alpha = 0.04f),
+                        color = if (f.isFastestNext && !f.isDownloadDoneOrLater) glass.accentCyan.copy(alpha = 0.12f)
+                        else glass.surfaceTint.copy(alpha = if (glass.isDark) 0.42f else 0.62f),
                         border = BorderStroke(1.dp, borderColor),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
@@ -294,7 +286,7 @@ fun TorrentFolderTreeList(
                                 )
                                 Text(
                                     text = f.fileName,
-                                    color = if (isPadding || isSkipped) GlassTextSecondary else GlassTextPrimary,
+                                    color = if (isPadding || isSkipped) glass.textSecondary else glass.textPrimary,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
@@ -319,12 +311,12 @@ fun TorrentFolderTreeList(
                                     ) {
                                         Text(
                                             text = "DL ${formatBytes(if (f.isDownloadDoneOrLater) f.sizeBytes else f.downloadedBytes)} / ${formatBytes(f.sizeBytes)}",
-                                            color = GlassTextSecondary,
+                                            color = glass.textSecondary,
                                             fontSize = 10.sp
                                         )
                                         Text(
                                             text = "${(f.progress * 100f).toInt()}%",
-                                            color = GlassCyan,
+                                            color = glass.accentCyan,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
@@ -332,8 +324,8 @@ fun TorrentFolderTreeList(
                                     GlowingProgressBar(
                                         progress = f.progress,
                                         height = 4.dp,
-                                        startColor = GlassCyan,
-                                        endColor = GlassEmerald
+                                        startColor = glass.accentCyan,
+                                        endColor = glass.accentEmerald
                                     )
                                 }
                                 // Upload Progress Bar (for cloud torrents)
@@ -345,12 +337,12 @@ fun TorrentFolderTreeList(
                                         ) {
                                             Text(
                                                 text = "UL ${formatBytes(if (f.isUploadVerifiedOrLater) f.sizeBytes else f.uploadedBytes)} / ${formatBytes(f.sizeBytes)}",
-                                                color = GlassTextSecondary,
+                                                color = glass.textSecondary,
                                                 fontSize = 10.sp
                                             )
                                             Text(
                                                 text = "${(f.uploadProgress * 100f).toInt()}%",
-                                                color = GlassMagenta,
+                                                color = glass.accentMagenta,
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             )
@@ -358,8 +350,8 @@ fun TorrentFolderTreeList(
                                         GlowingProgressBar(
                                             progress = f.uploadProgress,
                                             height = 4.dp,
-                                            startColor = GlassViolet,
-                                            endColor = GlassMagenta
+                                            startColor = glass.accentViolet,
+                                            endColor = glass.accentMagenta
                                         )
                                     }
                                 }
@@ -380,7 +372,7 @@ fun TorrentFolderTreeList(
                                             onClick = { onRetryQuarantined(f.fileIndex) },
                                             modifier = Modifier.testTag("retry_quarantined_${f.fileIndex}")
                                         ) {
-                                            Icon(Icons.Filled.WarningAmber, contentDescription = null, modifier = Modifier.size(16.dp), tint = GlassRose)
+                                            Icon(Icons.Filled.WarningAmber, contentDescription = null, modifier = Modifier.size(16.dp), tint = glass.accentRose)
                                             Spacer(Modifier.width(4.dp))
                                             Text(
                                                 if (stage == FileLifecycleStage.REMOTE_CONFLICT) "Re-check Conflict" else "Retry Upload",

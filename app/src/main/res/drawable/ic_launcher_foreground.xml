@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/uk_uploader_icon_fg_1798308528694"
+        android:drawable="@drawable/airdrive_lite_icon_fg"
         android:gravity="center" />
 </layer-list>

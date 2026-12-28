@@ -379,22 +379,26 @@ object BlackBoxLogger {
     }
 
     private val SENSITIVE_KEY_REGEX = Regex(
-        "(?i)^(password|passwd|pwd|secret|token|auth|authorization|cookie|set-cookie|ndus|bduss|stoken|jstoken|bdstoken|api[_-]?key|pin|credential|session[_-]?cookie)$"
+        "(?i)^(password|passwd|pwd|proxy[_-]?password|secret|token|auth|authorization|cookie|set-cookie|ndus|ndut[_-]?fmt|bduss|stoken|jstoken|bdstoken|api[_-]?key|pin|credential|session[_-]?cookie|sig|sign)$"
     )
     private val SENSITIVE_PARAM_REGEX = Regex(
-        "(?i)(ndus|bduss|stoken|jsToken|bdstoken|password|passwd|access_token|auth_token|api_key|uploadid|cookie)=([^&\\s;\"']+)"
+        "(?i)(ndus|ndut[_-]?fmt|bduss|stoken|jsToken|bdstoken|password|passwd|pwd|proxy[_-]?password|secret|token|access_token|auth_token|api[_-]?key|uploadid|cookie|session[_-]?cookie|sig|sign)=([^&\\s;\"']+)"
+    )
+    private val JSON_SECRET_REGEX = Regex(
+        "(?i)\"(password|passwd|pwd|proxy[_-]?password|secret|token|access_token|auth_token|api[_-]?key|cookie|set-cookie|authorization|ndus|ndut[_-]?fmt|bduss|stoken|jsToken|bdstoken|uploadid|session[_-]?cookie)\"\\s*:\\s*\"[^\"]*\""
     )
     private val BEARER_REGEX = Regex("(?i)(Bearer|Basic)\\s+[A-Za-z0-9._~+/=-]+")
     private val COOKIE_HEADER_REGEX = Regex("(?i)(Cookie|Set-Cookie|Authorization)\\s*:\\s*[^\\r\\n]+")
 
     /**
-     * Strips passwords, auth tokens, cookies, ndus/BDUSS/stoken/jsToken/bdstoken, Bearer headers,
-     * and raw uploadid values before persisting or displaying any diagnostic string.
+     * Strips passwords, auth tokens, cookies, ndus/BDUSS/stoken/jsToken/bdstoken, Bearer/Basic headers,
+     * JSON secret fields, and raw uploadid/signature values before persisting or displaying any diagnostic string.
      */
     fun redactSecrets(raw: String): String {
         if (raw.isBlank()) return raw
         var out = COOKIE_HEADER_REGEX.replace(raw) { m -> "${m.groupValues[1]}: [REDACTED]" }
         out = BEARER_REGEX.replace(out) { m -> "${m.groupValues[1]} [REDACTED]" }
+        out = JSON_SECRET_REGEX.replace(out) { m -> "\"${m.groupValues[1]}\":\"[REDACTED]\"" }
         out = SENSITIVE_PARAM_REGEX.replace(out) { m -> "${m.groupValues[1]}=[REDACTED]" }
         return out
     }
@@ -955,13 +959,13 @@ object BlackBoxLogger {
                 timestampMs = System.currentTimeMillis(),
                 level = BlackBoxLevel.CRASH,
                 category = BlackBoxCategory.CRASH,
-                message = "UNCAUGHT [$threadName] ${throwable::class.java.simpleName}: ${throwable.message ?: "no message"} | freeRAM=${freeRamMb}MB",
+                message = redactSecrets("UNCAUGHT [$threadName] ${throwable::class.java.simpleName}: ${throwable.message ?: "no message"} | freeRAM=${freeRamMb}MB"),
                 metaJson = JSONObject().apply {
                     put("thread", threadName)
                     put("free_ram_mb", freeRamMb)
-                    put("active_torrents", activeTorrents.joinToString("; "))
-                    put("active_uploads", activeUploads.joinToString("; "))
-                    put("stack", stack)
+                    put("active_torrents", redactSecrets(activeTorrents.joinToString("; ")))
+                    put("active_uploads", redactSecrets(activeUploads.joinToString("; ")))
+                    put("stack", redactSecrets(stack))
                 }.toString()
             )
             synchronized(fileLock) {
@@ -999,10 +1003,11 @@ object BlackBoxLogger {
 
     fun writeSummaryFile(context: Context, summaryText: String): File {
         val f = getSummaryFile(context)
+        val safeText = redactSecrets(summaryText)
         synchronized(fileLock) {
             runCatching {
                 f.parentFile?.mkdirs()
-                f.writeText(summaryText)
+                f.writeText(safeText)
             }
         }
         return f
@@ -1022,7 +1027,7 @@ object BlackBoxLogger {
             Intent(Intent.ACTION_SEND_MULTIPLE).apply {
                 type = "text/plain"
                 putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-                putExtra(Intent.EXTRA_SUBJECT, "UK Uploader 2 — Full Diagnostic Report")
+                putExtra(Intent.EXTRA_SUBJECT, "AirDrive Lite — Full Diagnostic Report")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         }.getOrNull()

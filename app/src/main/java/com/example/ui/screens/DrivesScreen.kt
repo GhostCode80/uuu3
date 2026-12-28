@@ -400,7 +400,7 @@ private fun DrivesHeroCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "UK Uploader 2",
+                        text = "AirDrive Lite",
                         style = MaterialTheme.typography.headlineSmall,
                         color = Color.White
                     )

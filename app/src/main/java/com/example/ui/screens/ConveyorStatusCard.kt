@@ -1,44 +1,36 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.torrent.TorrentCloudService
+import com.example.ui.components.GlassBadge
+import com.example.ui.components.GlassCard
+import com.example.ui.components.GlowingProgressBar
 import com.example.ui.components.HelpTopic
 import com.example.ui.components.InfoIconButton
-import com.example.ui.components.PillBadge
 import com.example.ui.components.formatSpeed
-import com.example.ui.theme.AirAmber
-import com.example.ui.theme.AirTeal
+import com.example.ui.theme.LocalLiquidGlassPalette
 import com.example.workers.UploadSchedulerState
 import java.util.Locale
 
@@ -48,27 +40,27 @@ fun ConveyorStatusBanner(
     uploadSchedulerState: UploadSchedulerState = UploadSchedulerState(),
     modifier: Modifier = Modifier
 ) {
+    val glass = LocalLiquidGlassPalette.current
     val capBytes = status.sandboxCapBytes.coerceAtLeast(1L)
     val rawRatio = (status.sandboxUsedBytes.toFloat() / capBytes.toFloat()).coerceIn(0f, 1f)
     val animatedRatio by animateFloatAsState(targetValue = rawRatio, label = "sandbox_meter")
     val meterColor = when {
-        rawRatio >= 0.85f -> MaterialTheme.colorScheme.error
-        rawRatio >= 0.50f -> AirAmber
-        else -> AirTeal
+        rawRatio >= 0.85f -> glass.accentRose
+        rawRatio >= 0.50f -> glass.accentAmber
+        else -> glass.accentEmerald
     }
     val isWaitingForBuffer = status.modeLabel == TorrentCloudService.STATUS_WAITING_FOR_UPLOAD_BUFFER
     val modeColor = when {
-        status.ramGuardActive || isWaitingForBuffer || status.modeLabel.contains("DRAIN", ignoreCase = true) -> MaterialTheme.colorScheme.error
-        status.modeLabel.startsWith("1") -> AirAmber
-        else -> AirTeal
+        status.ramGuardActive || isWaitingForBuffer || status.modeLabel.contains("DRAIN", ignoreCase = true) -> glass.accentRose
+        status.modeLabel.startsWith("1") -> glass.accentAmber
+        else -> glass.accentEmerald
     }
     val usedGb = status.sandboxUsedBytes / (1024f * 1024f * 1024f)
     val capGb = capBytes / (1024f * 1024f * 1024f)
 
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, modeColor.copy(alpha = 0.45f)),
+    GlassCard(
+        cornerRadius = 20.dp,
+        accentGlow = modeColor,
         modifier = modifier
             .fillMaxWidth()
             .testTag("conveyor_status_banner")
@@ -86,6 +78,7 @@ fun ConveyorStatusBanner(
                     Text(
                         text = "Conveyor Status",
                         style = MaterialTheme.typography.titleSmall,
+                        color = glass.textPrimary,
                         fontWeight = FontWeight.SemiBold
                     )
                     InfoIconButton(topic = HelpTopic.CONVEYOR_BANNER)
@@ -95,35 +88,18 @@ fun ConveyorStatusBanner(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (status.uplinkGuardActive) {
-                        PillBadge(
-                            text = "UPLINK GUARD",
-                            containerColor = AirAmber.copy(alpha = 0.16f),
-                            contentColor = AirAmber
-                        )
+                        GlassBadge("UPLINK GUARD", glass.accentAmber)
                     }
                     if (status.ramGuardActive) {
-                        PillBadge(
-                            text = "RAM GUARD",
-                            containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
-                            contentColor = MaterialTheme.colorScheme.error
-                        )
+                        GlassBadge("RAM GUARD", glass.accentRose)
                     }
-                    PillBadge(
-                        text = "UL ${uploadSchedulerState.activeCount}/${uploadSchedulerState.effectiveMaxConcurrency}",
-                        containerColor = AirTeal.copy(alpha = 0.16f),
-                        contentColor = AirTeal
-                    )
+                    GlassBadge("UL ${uploadSchedulerState.activeCount}/${uploadSchedulerState.effectiveMaxConcurrency}", glass.accentEmerald)
                     if (uploadSchedulerState.isThrottled) {
-                        PillBadge(
-                            text = "THROTTLED",
-                            containerColor = AirAmber.copy(alpha = 0.18f),
-                            contentColor = AirAmber
-                        )
+                        GlassBadge("THROTTLED", glass.accentAmber)
                     }
-                    PillBadge(
-                        text = if (isWaitingForBuffer) "BUFFER WAIT" else status.modeLabel,
-                        containerColor = modeColor.copy(alpha = 0.16f),
-                        contentColor = modeColor
+                    GlassBadge(
+                        if (isWaitingForBuffer) "BUFFER WAIT" else status.modeLabel,
+                        modeColor
                     )
                 }
             }
@@ -137,7 +113,7 @@ fun ConveyorStatusBanner(
                 Icon(
                     imageVector = Icons.Filled.Download,
                     contentDescription = "Active download",
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = glass.accentCyan,
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
@@ -147,7 +123,7 @@ fun ConveyorStatusBanner(
                         else -> "Idle — waiting for torrent file"
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (isWaitingForBuffer) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    color = if (isWaitingForBuffer) glass.accentRose else glass.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -157,12 +133,12 @@ fun ConveyorStatusBanner(
                         text = "${formatSpeed(status.activeDownloadSpeedBps)} • ETA ${formatConveyorEta(status.activeDownloadEtaSeconds)}",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
+                        color = glass.accentCyan
                     )
                 }
             }
 
-            // Row 2: Active Cloud Uploads (concurrent slots)
+            // Row 2: Active Cloud Uploads
             if (uploadSchedulerState.activeSlots.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     uploadSchedulerState.activeSlots.forEach { slot ->
@@ -174,30 +150,29 @@ fun ConveyorStatusBanner(
                             Icon(
                                 imageVector = Icons.Filled.CloudUpload,
                                 contentDescription = "Active cloud upload slot",
-                                tint = AirTeal,
+                                tint = glass.accentMagenta,
                                 modifier = Modifier.size(16.dp)
                             )
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
                                     text = slot.fileName,
                                     style = MaterialTheme.typography.bodySmall,
+                                    color = glass.textPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                LinearProgressIndicator(
-                                    progress = { slot.progressFraction },
-                                    color = AirTeal,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(4.dp)
-                                        .clip(RoundedCornerShape(99.dp))
+                                GlowingProgressBar(
+                                    progress = slot.progressFraction,
+                                    height = 4.dp,
+                                    startColor = glass.accentViolet,
+                                    endColor = glass.accentMagenta
                                 )
                             }
                             Text(
                                 text = "${formatSpeed(slot.speedBps)} • ${(slot.progressFraction * 100f).toInt()}%",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = AirTeal
+                                color = glass.accentMagenta
                             )
                         }
                     }
@@ -211,7 +186,7 @@ fun ConveyorStatusBanner(
                     Icon(
                         imageVector = Icons.Filled.CloudUpload,
                         contentDescription = "Active cloud upload",
-                        tint = AirTeal,
+                        tint = glass.accentEmerald,
                         modifier = Modifier.size(18.dp)
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -222,26 +197,21 @@ fun ConveyorStatusBanner(
                             Text(
                                 text = if (status.activeUploadName.isNotBlank()) status.activeUploadName else "Cloud uploader idle",
                                 style = MaterialTheme.typography.bodySmall,
+                                color = glass.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
                             if (status.activeUploadName.isNotBlank() && status.activeUploadResumed) {
-                                PillBadge(
-                                    text = "RESUMED",
-                                    containerColor = AirAmber.copy(alpha = 0.18f),
-                                    contentColor = AirAmber
-                                )
+                                GlassBadge("RESUMED", glass.accentAmber)
                             }
                         }
                         if (status.activeUploadName.isNotBlank()) {
-                            LinearProgressIndicator(
-                                progress = { status.activeUploadProgress.coerceIn(0f, 1f) },
-                                color = AirTeal,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(4.dp)
-                                    .clip(RoundedCornerShape(99.dp))
+                            GlowingProgressBar(
+                                progress = status.activeUploadProgress.coerceIn(0f, 1f),
+                                height = 4.dp,
+                                startColor = glass.accentViolet,
+                                endColor = glass.accentMagenta
                             )
                         }
                     }
@@ -251,7 +221,7 @@ fun ConveyorStatusBanner(
                             text = "${formatSpeed(status.activeUploadSpeedBps)} • $pct%",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = AirTeal
+                            color = glass.accentEmerald
                         )
                     }
                 }
@@ -259,21 +229,12 @@ fun ConveyorStatusBanner(
 
             // Row 3: Sandbox Meter + Quarantined warning
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(7.dp)
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(animatedRatio.coerceAtLeast(0.01f))
-                            .height(7.dp)
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(meterColor)
-                    )
-                }
+                GlowingProgressBar(
+                    progress = animatedRatio.coerceAtLeast(0.01f),
+                    height = 7.dp,
+                    startColor = meterColor,
+                    endColor = if (rawRatio >= 0.85f) glass.accentRose else glass.accentCyan
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -310,14 +271,10 @@ fun ConveyorStatusBanner(
                             Icon(
                                 imageVector = Icons.Filled.WarningAmber,
                                 contentDescription = "Quarantined uploads",
-                                tint = MaterialTheme.colorScheme.error,
+                                tint = glass.accentRose,
                                 modifier = Modifier.size(14.dp)
                             )
-                            PillBadge(
-                                text = "${status.quarantinedCount} QUARANTINED",
-                                containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
-                                contentColor = MaterialTheme.colorScheme.error
-                            )
+                            GlassBadge("${status.quarantinedCount} QUARANTINED", glass.accentRose)
                         }
                     } else {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -329,7 +286,7 @@ fun ConveyorStatusBanner(
                             Text(
                                 text = thresholdText,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = glass.textSecondary
                             )
                             InfoIconButton(topic = HelpTopic.UPLINK_GUARD)
                         }
@@ -341,7 +298,7 @@ fun ConveyorStatusBanner(
 }
 
 private fun formatConveyorEta(seconds: Long): String = when {
-    seconds < 0L -> "∞"
+    seconds < 0L -> "--"
     seconds < 60L -> "${seconds}s"
     seconds < 3600L -> "${seconds / 60}m ${seconds % 60}s"
     else -> "${seconds / 3600}h ${(seconds % 3600) / 60}m"

@@ -416,17 +416,11 @@ fun AddEditDriveSheet(
                             Switch(checked = useTls, onCheckedChange = { useTls = it })
                         }
                         if (useTls) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Allow self-signed cert", style = MaterialTheme.typography.bodyMedium)
-                                    Text("For local NAS / LAN servers only", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                Switch(checked = allowSelfSigned, onCheckedChange = { allowSelfSigned = it })
-                            }
+                            Text(
+                                text = "HTTPS uses standard certificate and hostname verification.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
 
                         // Honest note about Google Drive / OneDrive / Dropbox WebDAV bridge

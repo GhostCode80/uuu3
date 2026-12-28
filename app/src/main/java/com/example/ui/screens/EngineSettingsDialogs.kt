@@ -78,31 +78,24 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.AppPreferences
-import com.example.ui.theme.GlassAmber
-import com.example.ui.theme.GlassBorderBottom
-import com.example.ui.theme.GlassBorderTop
-import com.example.ui.theme.GlassCyan
-import com.example.ui.theme.GlassEmerald
-import com.example.ui.theme.GlassMagenta
-import com.example.ui.theme.GlassTextPrimary
-import com.example.ui.theme.GlassTextSecondary
-import com.example.ui.theme.GlassTintElevated
-import com.example.ui.theme.GlassViolet
+import com.example.ui.theme.LocalLiquidGlassPalette
 import java.util.Locale
 import kotlin.random.Random
 
 @Composable
-private fun glassFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = GlassCyan,
-    unfocusedBorderColor = Color.White.copy(alpha = 0.16f),
-    focusedTextColor = GlassTextPrimary,
-    unfocusedTextColor = GlassTextPrimary,
-    focusedLabelColor = GlassCyan,
-    unfocusedLabelColor = GlassTextSecondary,
-    cursorColor = GlassCyan,
-    focusedContainerColor = Color.White.copy(alpha = 0.04f),
-    unfocusedContainerColor = Color.White.copy(alpha = 0.03f)
-)
+private fun glassFieldColors() = LocalLiquidGlassPalette.current.let { glass ->
+    OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = glass.accentCyan,
+        unfocusedBorderColor = glass.borderMid,
+        focusedTextColor = glass.textPrimary,
+        unfocusedTextColor = glass.textPrimary,
+        focusedLabelColor = glass.accentCyan,
+        unfocusedLabelColor = glass.textSecondary,
+        cursorColor = glass.accentCyan,
+        focusedContainerColor = glass.subtleFill,
+        unfocusedContainerColor = glass.subtleFill.copy(alpha = 0.6f)
+    )
+}
 
 @Composable
 private fun GlassDialogFrame(
@@ -113,6 +106,7 @@ private fun GlassDialogFrame(
     footer: @Composable () -> Unit,
     content: @Composable () -> Unit
 ) {
+    val glass = LocalLiquidGlassPalette.current
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -123,10 +117,10 @@ private fun GlassDialogFrame(
                 .fillMaxWidth(0.94f)
                 .heightIn(max = 680.dp)
                 .clip(shape)
-                .background(GlassTintElevated.copy(alpha = 0.96f), shape)
+                .background(glass.surfaceElevated.copy(alpha = 0.96f), shape)
                 .border(
                     1.dp,
-                    Brush.linearGradient(listOf(GlassBorderTop, Color.White.copy(alpha = 0.10f), GlassBorderBottom)),
+                    Brush.linearGradient(listOf(glass.borderTop, glass.borderMid, glass.borderBottom)),
                     shape
                 )
         ) {
@@ -139,14 +133,14 @@ private fun GlassDialogFrame(
                 icon()
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(title, color = GlassTextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                    Text(subtitle, color = GlassTextSecondary, fontSize = 12.sp)
+                    Text(title, color = glass.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Text(subtitle, color = glass.textSecondary, fontSize = 12.sp)
                 }
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = GlassTextSecondary)
+                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = glass.textSecondary)
                 }
             }
-            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+            HorizontalDivider(color = glass.borderBottom)
             Column(
                 modifier = Modifier
                     .weight(1f, fill = false)
@@ -156,7 +150,7 @@ private fun GlassDialogFrame(
             ) {
                 content()
             }
-            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+            HorizontalDivider(color = glass.borderBottom)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -171,7 +165,7 @@ private fun GlassDialogFrame(
 }
 
 @Composable
-private fun SectionHeader(title: String, accent: Color = GlassCyan) {
+private fun SectionHeader(title: String, accent: Color = LocalLiquidGlassPalette.current.accentCyan) {
     Text(
         text = title.uppercase(Locale.US),
         color = accent,
@@ -190,6 +184,7 @@ private fun GlassCheckRow(
     subtitle: String? = null,
     testTag: String? = null
 ) {
+    val glass = LocalLiquidGlassPalette.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -204,16 +199,16 @@ private fun GlassCheckRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = CheckboxDefaults.colors(
-                checkedColor = GlassCyan,
-                uncheckedColor = GlassTextSecondary,
-                checkmarkColor = Color(0xFF04131E)
+                checkedColor = glass.accentCyan,
+                uncheckedColor = glass.textSecondary,
+                checkmarkColor = glass.onAccent
             )
         )
         Spacer(Modifier.width(4.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(label, color = GlassTextPrimary, fontSize = 14.sp)
+            Text(label, color = glass.textPrimary, fontSize = 14.sp)
             if (!subtitle.isNullOrBlank()) {
-                Text(subtitle, color = GlassTextSecondary, fontSize = 11.sp)
+                Text(subtitle, color = glass.textSecondary, fontSize = 11.sp)
             }
         }
     }
@@ -258,6 +253,7 @@ fun SpeedSettingsDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val glass = LocalLiquidGlassPalette.current
     var globalDl by remember { mutableStateOf(prefs.maxDownloadKbps.toString()) }
     var globalUl by remember { mutableStateOf(prefs.maxUploadKbps.toString()) }
     var altDl by remember { mutableStateOf(prefs.altDownloadKbps.toString()) }
@@ -282,11 +278,11 @@ fun SpeedSettingsDialog(
     GlassDialogFrame(
         title = "Speed & Rate Limits",
         subtitle = "qBittorrent-style global, turtle & scheduled caps",
-        icon = { Icon(Icons.Outlined.Speed, contentDescription = null, tint = GlassCyan, modifier = Modifier.size(26.dp)) },
+        icon = { Icon(Icons.Outlined.Speed, contentDescription = null, tint = glass.accentCyan, modifier = Modifier.size(26.dp)) },
         onDismiss = onDismiss,
         footer = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = GlassTextSecondary)
+                Text("Cancel", color = glass.textSecondary)
             }
             Spacer(Modifier.width(8.dp))
             Button(
@@ -309,7 +305,7 @@ fun SpeedSettingsDialog(
                     onDismiss()
                 },
                 shape = RoundedCornerShape(50),
-                colors = ButtonDefaults.buttonColors(containerColor = GlassCyan, contentColor = Color(0xFF04131E)),
+                colors = ButtonDefaults.buttonColors(containerColor = glass.accentCyan, contentColor = glass.onAccent),
                 modifier = Modifier.testTag("speed_settings_save_button")
             ) {
                 Text("Save Limits", fontWeight = FontWeight.SemiBold)
@@ -319,12 +315,12 @@ fun SpeedSettingsDialog(
         // Active mode banner
         Surface(
             shape = RoundedCornerShape(14.dp),
-            color = (if (altLimitsActive) GlassAmber else GlassEmerald).copy(alpha = 0.14f),
+            color = (if (altLimitsActive) glass.accentAmber else glass.accentEmerald).copy(alpha = 0.14f),
             modifier = Modifier
                 .fillMaxWidth()
                 .border(
                     0.8.dp,
-                    (if (altLimitsActive) GlassAmber else GlassEmerald).copy(alpha = 0.42f),
+                    (if (altLimitsActive) glass.accentAmber else glass.accentEmerald).copy(alpha = 0.42f),
                     RoundedCornerShape(14.dp)
                 )
         ) {
@@ -338,13 +334,13 @@ fun SpeedSettingsDialog(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         if (altLimitsActive) "Turtle Mode Active (Alt Limits)" else "Global Speed Limits Active",
-                        color = if (altLimitsActive) GlassAmber else GlassEmerald,
+                        color = if (altLimitsActive) glass.accentAmber else glass.accentEmerald,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
                         "Tap toggle to switch between global & alternative caps anytime",
-                        color = GlassTextSecondary,
+                        color = glass.textSecondary,
                         fontSize = 11.sp
                     )
                 }
@@ -353,14 +349,14 @@ fun SpeedSettingsDialog(
                     onCheckedChange = { onToggleAltMode() },
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = Color(0xFF1F1600),
-                        checkedTrackColor = GlassAmber
+                        checkedTrackColor = glass.accentAmber
                     ),
                     modifier = Modifier.testTag("speed_dialog_turtle_switch")
                 )
             }
         }
 
-        SectionHeader("Global Rate Limits (0 = ∞ Unlimited)", GlassCyan)
+        SectionHeader("Global Rate Limits (0 = ∞ Unlimited)", glass.accentCyan)
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(
                 value = globalUl,
@@ -386,7 +382,7 @@ fun SpeedSettingsDialog(
             )
         }
 
-        SectionHeader("Alternative Rate Limits (Turtle Mode)", GlassAmber)
+        SectionHeader("Alternative Rate Limits (Turtle Mode)", glass.accentAmber)
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(
                 value = altUl,
@@ -412,21 +408,21 @@ fun SpeedSettingsDialog(
             )
         }
 
-        SectionHeader("Schedule Alternative Rate Limits", GlassViolet)
+        SectionHeader("Schedule Alternative Rate Limits", glass.accentViolet)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.Schedule, contentDescription = null, tint = GlassViolet, modifier = Modifier.size(18.dp))
+                Icon(Icons.Outlined.Schedule, contentDescription = null, tint = glass.accentViolet, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Enable automatic schedule", color = GlassTextPrimary, fontSize = 14.sp)
+                Text("Enable automatic schedule", color = glass.textPrimary, fontSize = 14.sp)
             }
             Switch(
                 checked = scheduleEnabled,
                 onCheckedChange = { scheduleEnabled = it },
-                colors = SwitchDefaults.colors(checkedTrackColor = GlassViolet),
+                colors = SwitchDefaults.colors(checkedTrackColor = glass.accentViolet),
                 modifier = Modifier.testTag("schedule_alt_switch")
             )
         }
@@ -445,7 +441,7 @@ fun SpeedSettingsDialog(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("schedule_from_time")
                 ) {
-                    Text(String.format(Locale.US, "From  %02d:%02d", fromHour, fromMinute), color = GlassTextPrimary)
+                    Text(String.format(Locale.US, "From  %02d:%02d", fromHour, fromMinute), color = glass.textPrimary)
                 }
                 OutlinedButton(
                     onClick = {
@@ -460,10 +456,10 @@ fun SpeedSettingsDialog(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("schedule_to_time")
                 ) {
-                    Text(String.format(Locale.US, "To  %02d:%02d", toHour, toMinute), color = GlassTextPrimary)
+                    Text(String.format(Locale.US, "To  %02d:%02d", toHour, toMinute), color = glass.textPrimary)
                 }
             }
-            Text("When:", color = GlassTextSecondary, fontSize = 12.sp)
+            Text("When:", color = glass.textSecondary, fontSize = 12.sp)
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -475,8 +471,8 @@ fun SpeedSettingsDialog(
                         onClick = { scheduleDays = key },
                         label = { Text(label, fontSize = 12.sp) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = GlassViolet.copy(alpha = 0.28f),
-                            selectedLabelColor = GlassTextPrimary
+                            selectedContainerColor = glass.accentViolet.copy(alpha = 0.24f),
+                            selectedLabelColor = glass.textPrimary
                         ),
                         modifier = Modifier.minimumInteractiveComponentSize()
                     )
@@ -497,8 +493,8 @@ fun SpeedSettingsDialog(
                         },
                         label = { Text(label, fontSize = 11.sp) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = GlassCyan.copy(alpha = 0.26f),
-                            selectedLabelColor = GlassTextPrimary
+                            selectedContainerColor = glass.accentCyan.copy(alpha = 0.22f),
+                            selectedLabelColor = glass.textPrimary
                         ),
                         modifier = Modifier.minimumInteractiveComponentSize()
                     )
@@ -506,7 +502,7 @@ fun SpeedSettingsDialog(
             }
         }
 
-        SectionHeader("Rate Limits Settings", GlassMagenta)
+        SectionHeader("Rate Limits Settings", glass.accentMagenta)
         GlassCheckRow(
             label = "Apply rate limit to µTP protocol",
             checked = rateLimitUtp,
@@ -578,6 +574,7 @@ fun ConnectionSettingsDialog(
     onReloadIpFilter: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val glass = LocalLiquidGlassPalette.current
     var peerProtocol by remember { mutableStateOf(prefs.peerProtocol.ifBlank { "TCP_AND_UTP" }) }
     var protocolExpanded by remember { mutableStateOf(false) }
 
@@ -621,11 +618,11 @@ fun ConnectionSettingsDialog(
     GlassDialogFrame(
         title = "Connection & Network",
         subtitle = "Protocols, listening port, limits, proxy & IP filter",
-        icon = { Icon(Icons.Outlined.Hub, contentDescription = null, tint = GlassViolet, modifier = Modifier.size(26.dp)) },
+        icon = { Icon(Icons.Outlined.Hub, contentDescription = null, tint = glass.accentViolet, modifier = Modifier.size(26.dp)) },
         onDismiss = onDismiss,
         footer = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = GlassTextSecondary)
+                Text("Cancel", color = glass.textSecondary)
             }
             Spacer(Modifier.width(8.dp))
             Button(
@@ -662,14 +659,14 @@ fun ConnectionSettingsDialog(
                     onDismiss()
                 },
                 shape = RoundedCornerShape(50),
-                colors = ButtonDefaults.buttonColors(containerColor = GlassViolet, contentColor = Color.White),
+                colors = ButtonDefaults.buttonColors(containerColor = glass.accentViolet, contentColor = Color.White),
                 modifier = Modifier.testTag("connection_settings_save_button")
             ) {
                 Text("Apply Network", fontWeight = FontWeight.SemiBold)
             }
         }
     ) {
-        SectionHeader("Peer Connection Protocol", GlassCyan)
+        SectionHeader("Peer Connection Protocol", glass.accentCyan)
         ExposedDropdownMenuBox(
             expanded = protocolExpanded,
             onExpandedChange = { protocolExpanded = it }
@@ -700,7 +697,7 @@ fun ConnectionSettingsDialog(
             }
         }
 
-        SectionHeader("Listening Port", GlassCyan)
+        SectionHeader("Listening Port", glass.accentCyan)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -721,9 +718,9 @@ fun ConnectionSettingsDialog(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.minimumInteractiveComponentSize().testTag("random_port_button")
             ) {
-                Icon(Icons.Outlined.Casino, contentDescription = null, tint = GlassCyan, modifier = Modifier.size(16.dp))
+                Icon(Icons.Outlined.Casino, contentDescription = null, tint = glass.accentCyan, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Random", color = GlassCyan, fontSize = 12.sp)
+                Text("Random", color = glass.accentCyan, fontSize = 12.sp)
             }
         }
         GlassCheckRow(
@@ -733,13 +730,13 @@ fun ConnectionSettingsDialog(
             testTag = "upnp_natpmp_check"
         )
 
-        SectionHeader("Connections Limits", GlassEmerald)
+        SectionHeader("Connections Limits", glass.accentEmerald)
         LimitRow("Global max connections", maxGlobalConnEn, { maxGlobalConnEn = it }, maxGlobalConn, { maxGlobalConn = it })
         LimitRow("Max connections per torrent", maxPerTorrentConnEn, { maxPerTorrentConnEn = it }, maxPerTorrentConn, { maxPerTorrentConn = it })
         LimitRow("Global max upload slots", maxGlobalUlEn, { maxGlobalUlEn = it }, maxGlobalUl, { maxGlobalUl = it })
         LimitRow("Max upload slots per torrent", maxPerTorrentUlEn, { maxPerTorrentUlEn = it }, maxPerTorrentUl, { maxPerTorrentUl = it })
 
-        SectionHeader("Proxy Server", GlassAmber)
+        SectionHeader("Proxy Server", glass.accentAmber)
         ExposedDropdownMenuBox(
             expanded = proxyExpanded,
             onExpandedChange = { proxyExpanded = it }
@@ -824,7 +821,7 @@ fun ConnectionSettingsDialog(
                     )
                 }
             }
-            Text("Use proxy for:", color = GlassTextSecondary, fontSize = 12.sp)
+            Text("Use proxy for:", color = glass.textSecondary, fontSize = 12.sp)
             Row(modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.weight(1f)) {
                     GlassCheckRow("BitTorrent", proxyForBt, { proxyForBt = it })
@@ -843,7 +840,7 @@ fun ConnectionSettingsDialog(
             }
         }
 
-        SectionHeader("IP Filtering", GlassMagenta)
+        SectionHeader("IP Filtering", glass.accentMagenta)
         GlassCheckRow(
             label = "Filter path (.dat / .p2p / .p2b)",
             subtitle = ipFilterPath.ifBlank { "No filter file imported yet" },
@@ -857,18 +854,18 @@ fun ConnectionSettingsDialog(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("pick_ip_filter_button")
             ) {
-                Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = GlassCyan, modifier = Modifier.size(16.dp))
+                Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = glass.accentCyan, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Browse", color = GlassCyan, fontSize = 12.sp)
+                Text("Browse", color = glass.accentCyan, fontSize = 12.sp)
             }
             OutlinedButton(
                 onClick = onReloadIpFilter,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("reload_ip_filter_button")
             ) {
-                Icon(Icons.Outlined.Refresh, contentDescription = null, tint = GlassEmerald, modifier = Modifier.size(16.dp))
+                Icon(Icons.Outlined.Refresh, contentDescription = null, tint = glass.accentEmerald, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Reload", color = GlassEmerald, fontSize = 12.sp)
+                Text("Reload", color = glass.accentEmerald, fontSize = 12.sp)
             }
         }
         GlassCheckRow(
@@ -884,9 +881,9 @@ fun ConnectionSettingsDialog(
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("banned_ips_button")
         ) {
-            Icon(Icons.Outlined.Block, contentDescription = null, tint = GlassMagenta, modifier = Modifier.size(16.dp))
+            Icon(Icons.Outlined.Block, contentDescription = null, tint = glass.accentMagenta, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Manually banned IP addresses ($bannedCount)", color = GlassTextPrimary, fontSize = 13.sp)
+            Text("Manually banned IP addresses ($bannedCount)", color = glass.textPrimary, fontSize = 13.sp)
         }
     }
 
@@ -895,11 +892,11 @@ fun ConnectionSettingsDialog(
         GlassDialogFrame(
             title = "Banned IP Addresses",
             subtitle = "One IP, CIDR (1.2.3.0/24), or range (a-b) per line",
-            icon = { Icon(Icons.Outlined.Security, contentDescription = null, tint = GlassMagenta) },
+            icon = { Icon(Icons.Outlined.Security, contentDescription = null, tint = glass.accentMagenta) },
             onDismiss = { bannedDialogOpen = false },
             footer = {
                 TextButton(onClick = { bannedDialogOpen = false }) {
-                    Text("Cancel", color = GlassTextSecondary)
+                    Text("Cancel", color = glass.textSecondary)
                 }
                 Spacer(Modifier.width(8.dp))
                 Button(
@@ -908,7 +905,7 @@ fun ConnectionSettingsDialog(
                         bannedDialogOpen = false
                     },
                     shape = RoundedCornerShape(50),
-                    colors = ButtonDefaults.buttonColors(containerColor = GlassMagenta, contentColor = Color.White)
+                    colors = ButtonDefaults.buttonColors(containerColor = glass.accentMagenta, contentColor = Color.White)
                 ) {
                     Text("Save List")
                 }
@@ -937,6 +934,7 @@ private fun LimitRow(
     value: String,
     onValueChange: (String) -> Unit
 ) {
+    val glass = LocalLiquidGlassPalette.current
     Row(
         modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize(),
         verticalAlignment = Alignment.CenterVertically,
@@ -946,14 +944,14 @@ private fun LimitRow(
             checked = enabled,
             onCheckedChange = onEnabledChange,
             colors = CheckboxDefaults.colors(
-                checkedColor = GlassEmerald,
-                uncheckedColor = GlassTextSecondary,
-                checkmarkColor = Color(0xFF041A12)
+                checkedColor = glass.accentEmerald,
+                uncheckedColor = glass.textSecondary,
+                checkmarkColor = glass.onAccent
             )
         )
         Text(
             label,
-            color = if (enabled) GlassTextPrimary else GlassTextSecondary,
+            color = if (enabled) glass.textPrimary else glass.textSecondary,
             fontSize = 13.sp,
             modifier = Modifier.weight(1f)
         )

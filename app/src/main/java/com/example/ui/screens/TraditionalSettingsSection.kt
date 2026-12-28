@@ -11,9 +11,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,7 +55,13 @@ fun TraditionalProfileSettingsSection(
         maxSimultaneousFiles: Int,
         pieceSelection: String,
         seedingBehavior: String,
-        seedRatioLimit: Float
+        seedRatioLimit: Float,
+        adaptiveBufferEnabled: Boolean,
+        adaptiveLowThresholdPct: Int,
+        adaptiveHighThresholdPct: Int,
+        adaptiveLowLimit: Int,
+        adaptiveMidLimit: Int,
+        adaptiveHighLimit: Int
     ) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -64,6 +72,12 @@ fun TraditionalProfileSettingsSection(
     var dlLimitKbps by remember(prefs.traditionalDownloadLimitKbps) { mutableStateOf(prefs.traditionalDownloadLimitKbps.toString()) }
     var ulLimitKbps by remember(prefs.traditionalUploadLimitKbps) { mutableStateOf(prefs.traditionalUploadLimitKbps.toString()) }
     var maxSimFiles by remember(prefs.traditionalMaxSimultaneousFiles) { mutableStateOf(prefs.traditionalMaxSimultaneousFiles.toString()) }
+    var adaptiveEnabled by remember(prefs.traditionalAdaptiveBufferEnabled) { mutableStateOf(prefs.traditionalAdaptiveBufferEnabled) }
+    var adaptiveLowPct by remember(prefs.traditionalAdaptiveLowThresholdPct) { mutableStateOf(prefs.traditionalAdaptiveLowThresholdPct.toString()) }
+    var adaptiveHighPct by remember(prefs.traditionalAdaptiveHighThresholdPct) { mutableStateOf(prefs.traditionalAdaptiveHighThresholdPct.toString()) }
+    var adaptiveLowLimit by remember(prefs.traditionalAdaptiveLowLimit) { mutableStateOf(prefs.traditionalAdaptiveLowLimit.toString()) }
+    var adaptiveMidLimit by remember(prefs.traditionalAdaptiveMidLimit) { mutableStateOf(prefs.traditionalAdaptiveMidLimit.toString()) }
+    var adaptiveHighLimit by remember(prefs.traditionalAdaptiveHighLimit) { mutableStateOf(prefs.traditionalAdaptiveHighLimit.toString()) }
     var pieceSelection by remember(prefs.traditionalPieceSelection) { mutableStateOf(prefs.traditionalPieceSelectionEnum) }
     var seedingBehavior by remember(prefs.traditionalSeedingBehavior) { mutableStateOf(prefs.traditionalSeedingBehaviorEnum) }
     var seedRatioText by remember(prefs.traditionalSeedRatioLimit) { mutableStateOf(prefs.traditionalSeedRatioLimit.toString()) }
@@ -76,6 +90,12 @@ fun TraditionalProfileSettingsSection(
         dlLimitKbps = prefs.traditionalDownloadLimitKbps.toString()
         ulLimitKbps = prefs.traditionalUploadLimitKbps.toString()
         maxSimFiles = prefs.traditionalMaxSimultaneousFiles.toString()
+        adaptiveEnabled = prefs.traditionalAdaptiveBufferEnabled
+        adaptiveLowPct = prefs.traditionalAdaptiveLowThresholdPct.toString()
+        adaptiveHighPct = prefs.traditionalAdaptiveHighThresholdPct.toString()
+        adaptiveLowLimit = prefs.traditionalAdaptiveLowLimit.toString()
+        adaptiveMidLimit = prefs.traditionalAdaptiveMidLimit.toString()
+        adaptiveHighLimit = prefs.traditionalAdaptiveHighLimit.toString()
         pieceSelection = prefs.traditionalPieceSelectionEnum
         seedingBehavior = prefs.traditionalSeedingBehaviorEnum
         seedRatioText = prefs.traditionalSeedRatioLimit.toString()
@@ -179,6 +199,82 @@ fun TraditionalProfileSettingsSection(
                 modifier = Modifier.fillMaxWidth().testTag("trad_max_sim_files")
             )
 
+            HorizontalDivider()
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = "Adaptive Sandbox Buffering",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "Temporarily limits active files on large cloud torrents so files finish & upload before the 2 GB buffer fills",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = adaptiveEnabled,
+                    onCheckedChange = { adaptiveEnabled = it },
+                    modifier = Modifier.testTag("trad_adaptive_buffer_switch")
+                )
+            }
+
+            if (adaptiveEnabled) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = adaptiveLowPct,
+                        onValueChange = { adaptiveLowPct = it.filter(Char::isDigit).take(2) },
+                        label = { Text("Mid tier at %") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f).testTag("trad_adaptive_low_pct")
+                    )
+                    OutlinedTextField(
+                        value = adaptiveHighPct,
+                        onValueChange = { adaptiveHighPct = it.filter(Char::isDigit).take(2) },
+                        label = { Text("High tier at %") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f).testTag("trad_adaptive_high_pct")
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = adaptiveLowLimit,
+                        onValueChange = { adaptiveLowLimit = it.filter(Char::isDigit).take(2) },
+                        label = { Text("<${adaptiveLowPct.ifBlank { "60" }}% max files") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f).testTag("trad_adaptive_low_limit")
+                    )
+                    OutlinedTextField(
+                        value = adaptiveMidLimit,
+                        onValueChange = { adaptiveMidLimit = it.filter(Char::isDigit).take(2) },
+                        label = { Text("Mid max files") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f).testTag("trad_adaptive_mid_limit")
+                    )
+                    OutlinedTextField(
+                        value = adaptiveHighLimit,
+                        onValueChange = { adaptiveHighLimit = it.filter(Char::isDigit).take(2) },
+                        label = { Text("≥${adaptiveHighPct.ifBlank { "80" }}% max files") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f).testTag("trad_adaptive_high_limit")
+                    )
+                }
+            }
+
+            HorizontalDivider()
+
             Text(
                 text = "Piece Selection Strategy",
                 style = MaterialTheme.typography.labelMedium,
@@ -229,6 +325,8 @@ fun TraditionalProfileSettingsSection(
 
             Button(
                 onClick = {
+                    val safeLowPct = (adaptiveLowPct.toIntOrNull() ?: prefs.traditionalAdaptiveLowThresholdPct).coerceIn(10, 90)
+                    val safeHighPct = (adaptiveHighPct.toIntOrNull() ?: prefs.traditionalAdaptiveHighThresholdPct).coerceIn((safeLowPct + 5).coerceAtMost(99), 99)
                     onSave(
                         maxActiveTorrents.toIntOrNull() ?: prefs.traditionalMaxActiveTorrents,
                         maxActiveDownloads.toIntOrNull() ?: prefs.traditionalMaxActiveDownloads,
@@ -239,7 +337,13 @@ fun TraditionalProfileSettingsSection(
                         maxSimFiles.toIntOrNull() ?: 0,
                         pieceSelection.name,
                         seedingBehavior.name,
-                        seedRatioText.toFloatOrNull() ?: prefs.traditionalSeedRatioLimit
+                        seedRatioText.toFloatOrNull() ?: prefs.traditionalSeedRatioLimit,
+                        adaptiveEnabled,
+                        safeLowPct,
+                        safeHighPct,
+                        (adaptiveLowLimit.toIntOrNull() ?: prefs.traditionalAdaptiveLowLimit).coerceIn(1, 50),
+                        (adaptiveMidLimit.toIntOrNull() ?: prefs.traditionalAdaptiveMidLimit).coerceIn(1, 50),
+                        (adaptiveHighLimit.toIntOrNull() ?: prefs.traditionalAdaptiveHighLimit).coerceIn(1, 50)
                     )
                 },
                 modifier = Modifier.fillMaxWidth().testTag("trad_save_button")

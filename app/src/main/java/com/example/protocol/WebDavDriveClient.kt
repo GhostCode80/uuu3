@@ -21,15 +21,11 @@ import java.io.OutputStream
 import java.io.StringReader
 import java.net.URLDecoder
 import java.net.URLEncoder
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
+import javax.net.ssl.SSLException
 
 /**
  * Real WebDAV client compatible with Nextcloud, ownCloud, Koofr, Synology NAS, Box WebDAV,
@@ -42,25 +38,13 @@ class WebDavDriveClient(
 
     override val supportsWrite: Boolean get() = !drive.readOnly
 
-    private val client: OkHttpClient by lazy {
-        val builder = OkHttpClient.Builder()
+    internal val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
             .followRedirects(true)
-
-        if (drive.allowSelfSigned) {
-            val trustAll = object : X509TrustManager {
-                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-            }
-            val sslContext = SSLContext.getInstance("TLS")
-            sslContext.init(null, arrayOf<TrustManager>(trustAll), SecureRandom())
-            builder.sslSocketFactory(sslContext.socketFactory, trustAll)
-            builder.hostnameVerifier { _, _ -> true }
-        }
-        builder.build()
+            .build()
     }
 
     private fun buildEndpointUrl(virtualPath: String, isDirHint: Boolean = false): String {
@@ -313,9 +297,14 @@ class WebDavDriveClient(
                 quota = quota
             )
         }.getOrElse { e ->
+            val msg = if (e is SSLException) {
+                "TLS verification failed — ensure the server uses a valid trusted certificate matching its hostname."
+            } else {
+                e.message ?: "Unable to connect to WebDAV server"
+            }
             ConnectionTestResult(
                 success = false,
-                message = e.message ?: "Unable to connect to WebDAV server",
+                message = msg,
                 latencyMs = System.currentTimeMillis() - start
             )
         }
