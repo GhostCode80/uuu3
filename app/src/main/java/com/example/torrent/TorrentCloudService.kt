@@ -204,6 +204,7 @@ class TorrentCloudService : Service() {
         var startedAtMs: Long = lastActiveMs,
         var lowSpeedSinceMs: Long = 0L,
         var consecutiveRestarts: Int = 0,
+        var lastRestartMs: Long = 0L,
         var softRecoveryAttempted: Boolean = false,
         var lastNoPeerAnnounceMs: Long = 0L,
         var badgeClearAtMs: Long = 0L
@@ -234,6 +235,32 @@ class TorrentCloudService : Service() {
     }
     val deviceDir: File by lazy { localVaultTorrentsDir }
     val resumeDataDir: File by lazy { File(applicationContext.filesDir, "torrent_resume").apply { mkdirs() } }
+    val torrentMetadataDir: File by lazy { File(applicationContext.filesDir, "torrent_metadata").apply { mkdirs() } }
+    private val lastGuardLogSignatureMs = ConcurrentHashMap<String, Pair<String, Long>>()
+    private val fastResumeStore: FastResumeStore by lazy {
+        FastResumeStore(
+            resumeDir = resumeDataDir,
+            logger = { isError, msg ->
+                if (isError) AppEventLogger.warn(EventCategory.TORRENT, msg)
+                else AppEventLogger.info(EventCategory.TORRENT, msg)
+            }
+        )
+    }
+    private val lastGuardRecoveryMsByTorrent = ConcurrentHashMap<String, Long>()
+
+    private fun persistTorrentMetadata(infoHash: String, bytes: ByteArray) {
+        if (bytes.isEmpty() || infoHash.length != 40) return
+        runCatching {
+            torrentMetadataDir.mkdirs()
+            val dest = File(torrentMetadataDir, "${infoHash.lowercase()}.torrent")
+            val tmp = File(torrentMetadataDir, "${infoHash.lowercase()}.torrent.tmp")
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(dest)) {
+                dest.writeBytes(bytes)
+                tmp.delete()
+            }
+        }
+    }
 
     private fun sanitizeFolderSegment(raw: String): String {
         return raw.replace(Regex("[\\\\/:*?\"<>|]"), "_")
@@ -670,7 +697,11 @@ class TorrentCloudService : Service() {
                         lowSpeedSinceMs = entry.lowSpeedSinceMs,
                         gracePeriodMs = gracePeriodMs,
                         minSpeedThresholdBps = minSpeedThresholdBps,
-                        lowSpeedDurationMs = lowSpeedDurationMs
+                        lowSpeedDurationMs = lowSpeedDurationMs,
+                        numPeers = snap.numPeers,
+                        numSeeds = snap.numSeeds,
+                        consecutiveRestarts = entry.consecutiveRestarts,
+                        lastRestartMs = entry.lastRestartMs
                     )
                 )
                 entry.lowSpeedSinceMs = wd.updatedLowSpeedSinceMs
@@ -679,6 +710,7 @@ class TorrentCloudService : Service() {
                 if (snap.downloadRate >= minSpeedThresholdBps) {
                     entry.lastActiveMs = now
                     entry.consecutiveRestarts = 0
+                    entry.lastRestartMs = 0L
                     if (entry.badgeClearAtMs > 0L && now >= entry.badgeClearAtMs) {
                         entry.badgeClearAtMs = 0L
                         removeStalledTorrentBadge(t.id)
@@ -690,13 +722,31 @@ class TorrentCloudService : Service() {
                     removeStalledTorrentBadge(t.id)
                 }
 
-                if (wd.shouldRestart) {
+                val threshKb = prefs.stallMinSpeedKbps.coerceIn(10, 500)
+                val durationSec = prefs.stallCheckIntervalSec.coerceIn(5, 300)
+                val pauseSec = prefs.stallPauseDurationSec.coerceIn(1, 60)
+                val graceSec = (gracePeriodMs / 1000L).toInt()
+                val backoffSec = (wd.backoffCooldownMs / 1000L).toInt()
+
+                if (wd.shouldReannounceOnly) {
+                    synchronized(engineLock) {
+                        findHandleUnsafe(hash)?.let { h ->
+                            runCatching {
+                                h.forceReannounce(0, -1)
+                                h.forceDHTAnnounce()
+                            }
+                        }
+                    }
+                    entry.lastNoPeerAnnounceMs = now
+                    entry.lowSpeedSinceMs = 0L
+                    AppEventLogger.info(
+                        EventCategory.TORRENT_WATCHDOG,
+                        "Low speed (${snap.downloadRate / 1024L} KB/s < ${threshKb} KB/s for ${durationSec}s, grace=${graceSec}s, peers=${snap.numPeers}, seeds=${snap.numSeeds}) — reannouncing tracker/DHT without pause/resume: ${t.name}"
+                    )
+                } else if (wd.shouldRestart) {
                     val dlKb = snap.downloadRate / 1024L
-                    val threshKb = prefs.stallMinSpeedKbps.coerceIn(10, 500)
-                    val durationSec = prefs.stallCheckIntervalSec.coerceIn(5, 300)
-                    val pauseSec = prefs.stallPauseDurationSec.coerceIn(1, 60)
                     addStalledTorrentBadge(t.id)
-                    val msg = "Low speed (${dlKb} KB/s < ${threshKb} KB/s for ${durationSec}s) — pausing ${pauseSec}s then resuming for fresh peers: ${t.name}"
+                    val msg = "Low speed (${dlKb} KB/s < ${threshKb} KB/s for ${durationSec}s, grace=${graceSec}s, peers=${snap.numPeers}, seeds=${snap.numSeeds}, backoff=${backoffSec}s) — pausing ${pauseSec}s then resuming for fresh peers: ${t.name}"
                     AppEventLogger.warn(EventCategory.TORRENT_WATCHDOG, msg)
                     BlackBoxLogger.logTorrentState(
                         torrentName = t.name,
@@ -706,7 +756,9 @@ class TorrentCloudService : Service() {
                             "dl_bps" to snap.downloadRate,
                             "threshold_kbps" to threshKb,
                             "duration_sec" to durationSec,
+                            "grace_sec" to graceSec,
                             "pause_cooldown_sec" to pauseSec,
+                            "backoff_sec" to backoffSec,
                             "peers" to snap.numPeers,
                             "seeds" to snap.numSeeds,
                             "wanted_done" to snap.totalWantedDone
@@ -732,6 +784,7 @@ class TorrentCloudService : Service() {
                     entry.lowSpeedSinceMs = 0L
                     entry.softRecoveryAttempted = false
                     entry.badgeClearAtMs = postRestartMs + STALL_BADGE_DWELL_MS
+                    entry.lastRestartMs = postRestartMs
                     entry.consecutiveRestarts++
                     if (entry.consecutiveRestarts >= MAX_CONSECUTIVE_STALL_RESTARTS) {
                         entry.consecutiveRestarts = 0
@@ -1458,6 +1511,7 @@ class TorrentCloudService : Service() {
                     val ti = TorrentInfo(uriBytes)
                     val hash = TorrentIdentityHelper.extractSupportedV1Hash(ti)
                         ?: throw IllegalStateException("Pure BitTorrent v2 (.torrent without SHA-1 v1 hash) is not yet supported.")
+                    persistTorrentMetadata(hash, uriBytes)
                     val persistedUri = persistedFile?.toURI()?.toString() ?: t.magnetOrUri
                     app.database.torrentDao().upsert(
                         t.copy(
@@ -1524,6 +1578,7 @@ class TorrentCloudService : Service() {
                 val ti = TorrentInfo(bytes)
                 val hash = TorrentIdentityHelper.extractSupportedV1Hash(ti)
                     ?: throw IllegalStateException("Pure BitTorrent v2 (.torrent without SHA-1 v1 hash) is not yet supported.")
+                persistTorrentMetadata(hash, bytes)
                 val persistedUri = persistedFile?.toURI()?.toString() ?: t.magnetOrUri
                 app.database.torrentDao().upsert(
                     t.copy(
@@ -1777,9 +1832,9 @@ class TorrentCloudService : Service() {
         lastFileSelectionLogMsByTorrent.remove(id)
         fileCompletionLocks.keys.removeIf { it.startsWith(prefix) }
         lastCompletionDeferLogMs.keys.removeIf { it.startsWith(prefix) }
-        runCatching { File(resumeDataDir, "$id.fastresume").delete() }
-        runCatching { File(resumeDataDir, "$id.fastresume.tmp").delete() }
-        runCatching { File(resumeDataDir, "$id.fastresume.bak").delete() }
+        lastGuardRecoveryMsByTorrent.remove(id)
+        fastResumeStore.deleteForTorrent(t?.infoHash.orEmpty(), id)
+        fastResumeStore.clearMutex(t?.infoHash.orEmpty())
         app.database.uploadCheckpointDao().deleteForTorrentPrefix(prefix)
         app.database.torrentFileDao().deleteForTorrent(id)
         app.database.torrentDao().deleteById(id)
@@ -2428,7 +2483,110 @@ class TorrentCloudService : Service() {
                 }
             }
         }
-        AppEventLogger.info(EventCategory.TORRENT, "Download 100% — stopped seeding to release files for cloud upload: ${t.name}")
+        AppEventLogger.info(
+            EventCategory.TORRENT,
+            "[TORRENT_COMPLETION_GUARD] hash=$hash torrent=${t.name} action=PAUSE_SEEDING reason=all_eligible_files_verified_on_disk"
+        )
+    }
+
+    private suspend fun restoreIncompleteFilesAndResume(
+        t: TorrentEntity,
+        hash: String,
+        incomplete: List<FileValidationDetail>,
+        logTag: String,
+        triggerWindowRecalc: Boolean = true
+    ) {
+        if (incomplete.isEmpty()) return
+        val lowerHash = hash.trim().lowercase()
+        val wasSeedingStopped = seedingStoppedTorrentIds.remove(t.id)
+        val priorityChanges = mutableListOf<String>()
+
+        // Update Room status back to DOWNLOADING only for stranded files (never touch cloud-verified)
+        for (detail in incomplete) {
+            if (detail.previousStage in setOf(
+                    FileLifecycleStage.DOWNLOAD_COMPLETE,
+                    FileLifecycleStage.UPLOAD_QUEUED,
+                    FileLifecycleStage.FAILED
+                )
+            ) {
+                app.database.torrentFileDao().updateStage(detail.fileId, FileLifecycleStage.DOWNLOADING.name)
+            }
+            // Ensure progress reflects actual disk bytes if previously over-reported
+            if (detail.diskExists && detail.actualDiskBytes >= 0L && detail.actualDiskBytes < detail.expectedBytes) {
+                app.database.torrentFileDao().updateProgress(detail.fileId, detail.actualDiskBytes)
+            }
+        }
+
+        // Restore libtorrent priorities & resume handle
+        synchronized(engineLock) {
+            findHandleUnsafe(lowerHash)?.let { h ->
+                runCatching {
+                    for (detail in incomplete) {
+                        val prevPrio = runCatching { h.filePriority(detail.fileIndex) }.getOrNull()
+                        if (prevPrio == null || prevPrio == Priority.IGNORE) {
+                            h.filePriority(detail.fileIndex, Priority.DEFAULT)
+                            priorityChanges.add(
+                                "#${detail.fileIndex}(${detail.fileName}) disk=${detail.actualDiskBytes}/${detail.expectedBytes}B " +
+                                    "stage=${detail.previousStage.name}->DOWNLOADING prio=${prevPrio?.name ?: "UNKNOWN"}->DEFAULT"
+                            )
+                        } else {
+                            priorityChanges.add(
+                                "#${detail.fileIndex}(${detail.fileName}) disk=${detail.actualDiskBytes}/${detail.expectedBytes}B " +
+                                    "stage=${detail.previousStage.name}->DOWNLOADING prio=${prevPrio.name}"
+                            )
+                        }
+                    }
+                    h.setFlags(TorrentFlags.AUTO_MANAGED)
+                    h.resume()
+                    h.saveResumeData()
+                }
+            }
+        }
+
+        // Keep torrent visible & active in Downloads tab
+        if (t.stateEnum !in listOf(TorrentState.PAUSED, TorrentState.PAUSED_CAP, TorrentState.ERROR)) {
+            app.database.torrentDao().updateState(t.id, TorrentState.DOWNLOADING.name, "")
+        }
+
+        if (triggerWindowRecalc && t.stateEnum !in listOf(TorrentState.PAUSED, TorrentState.PAUSED_CAP, TorrentState.ERROR)) {
+            val prefs = app.preferencesRepository.preferences.first()
+            profileHandoverMutex.withLock {
+                if (_activeEngineProfile.value == TorrentEngineProfile.TRADITIONAL) {
+                    lastTraditionalSigByTorrent.remove(t.id)
+                    applyTraditionalPrioritiesForTorrent(t = t, prefs = prefs)
+                } else {
+                    srtfScheduler.invalidatePriorityCache(t.id)
+                    val snap = snapshotStatus(lowerHash)
+                    if (snap != null && snap.hasMetadata) {
+                        val sandboxBytes = computeSandboxBytes()
+                        val fillRatio = if (lastCapBytes > 0L) (sandboxBytes.toFloat() / lastCapBytes.toFloat()).coerceIn(0f, 1f) else 0f
+                        runSrtfTickForTorrent(
+                            t = t,
+                            dlSpeedBps = snap.downloadRate,
+                            seeds = snap.numSeeds,
+                            peers = snap.numPeers,
+                            windowSize = prefs.srtfWindowSize,
+                            sandboxFillRatio = fillRatio,
+                            skipSidecarMetadata = prefs.skipSidecarMetadata,
+                            downloadSubtitlesLast = prefs.downloadSubtitlesLast
+                        )
+                    }
+                }
+            }
+        }
+
+        val sample = priorityChanges.take(5).joinToString("; ")
+        val extra = if (priorityChanges.size > 5) " +${priorityChanges.size - 5} more" else ""
+        val sig = "$lowerHash:${incomplete.map { it.fileIndex }.sorted().joinToString(",")}:${t.stateEnum.name}"
+        val nowLogMs = System.currentTimeMillis()
+        val prevLog = lastGuardLogSignatureMs[t.id]
+        if (prevLog == null || prevLog.first != sig || (nowLogMs - prevLog.second) >= 60_000L) {
+            lastGuardLogSignatureMs[t.id] = sig to nowLogMs
+            val msg = "$logTag hash=$lowerHash torrent=${t.name} incomplete=${incomplete.size} " +
+                "prevState=${t.stateEnum.name} newState=DOWNLOADING seedingCleared=$wasSeedingStopped files=[$sample$extra]"
+            AppEventLogger.warn(EventCategory.FILE_COMPLETION, msg)
+            BlackBoxLogger.logTorrentState(t.name, logTag.trim('[', ']'), msg)
+        }
     }
 
     private suspend fun ensureTransferQueued(
@@ -2444,105 +2602,168 @@ class TorrentCloudService : Service() {
         val drive = app.database.driveDao().getById(t.targetDriveId) ?: return null
         if (!drive.isMounted || drive.readOnly) return null
         val remotePath = resolveTorrentRemotePath(t, dbFile)
-        val deterministicId = if (t.infoHash.length == 40) {
-            "tor_tx_${t.infoHash.lowercase()}_${dbFile.fileIndex}"
-        } else {
-            UUID.randomUUID().toString()
-        }
-        val existingById = app.database.transferDao().getById(deterministicId)
-        val existingLegacy = existingById ?: app.database.transferDao().findLatestActiveOrCompletedByTarget(drive.id, remotePath)?.takeIf {
-            TorrentIdentityHelper.isMatchingTorrentTransfer(
-                existing = it,
-                expectedTransferId = deterministicId,
-                expectedSourcePath = localFile.absolutePath,
-                expectedTargetDriveId = drive.id,
-                expectedTargetPath = remotePath,
-                expectedSizeBytes = localFile.length().coerceAtLeast(dbFile.sizeBytes),
-                expectedFileIndex = dbFile.fileIndex
+        val deterministicId = UploadCompletionDeduplicator.deterministicTransferId(t.infoHash, dbFile.fileIndex)
+        val txResult = app.database.withTransaction {
+            val existingById = app.database.transferDao().getById(deterministicId)
+            val existingLegacy = existingById ?: app.database.transferDao().findLatestActiveOrCompletedByTarget(drive.id, remotePath)?.takeIf {
+                TorrentIdentityHelper.isMatchingTorrentTransfer(
+                    existing = it,
+                    expectedTransferId = deterministicId,
+                    expectedSourcePath = localFile.absolutePath,
+                    expectedTargetDriveId = drive.id,
+                    expectedTargetPath = remotePath,
+                    expectedSizeBytes = localFile.length().coerceAtLeast(dbFile.sizeBytes),
+                    expectedFileIndex = dbFile.fileIndex
+                )
+            }
+            if (existingLegacy != null) {
+                return@withTransaction existingLegacy.id
+            }
+            app.database.transferDao().upsert(
+                TransferEntity(
+                    id = deterministicId,
+                    fileName = dbFile.fileName,
+                    type = TransferType.UPLOAD.name,
+                    status = TransferStatus.QUEUED.name,
+                    sourceDriveId = "torrent_sandbox",
+                    sourceDriveLabel = "Torrent Sandbox",
+                    sourcePath = localFile.absolutePath,
+                    targetDriveId = drive.id,
+                    targetDriveLabel = "${drive.normalizedLetter} ${drive.name}",
+                    targetPath = remotePath,
+                    totalBytes = localFile.length().coerceAtLeast(dbFile.sizeBytes)
+                )
             )
+            app.database.transferDao().deleteDuplicateFailures(drive.id, remotePath, deterministicId)
+            deterministicId
         }
-        if (existingLegacy != null) {
-            queuedTransferIds[dbFile.id] = existingLegacy.id
-            return existingLegacy.id
-        }
-        val prev = queuedTransferIds.putIfAbsent(dbFile.id, deterministicId)
-        if (prev != null) return prev
-        app.database.transferDao().upsert(
-            TransferEntity(
-                id = deterministicId,
-                fileName = dbFile.fileName,
-                type = TransferType.UPLOAD.name,
-                status = TransferStatus.QUEUED.name,
-                sourceDriveId = "torrent_sandbox",
-                sourceDriveLabel = "Torrent Sandbox",
-                sourcePath = localFile.absolutePath,
-                targetDriveId = drive.id,
-                targetDriveLabel = "${drive.normalizedLetter} ${drive.name}",
-                targetPath = remotePath,
-                totalBytes = localFile.length().coerceAtLeast(dbFile.sizeBytes)
-            )
-        )
-        app.database.transferDao().deleteDuplicateFailures(drive.id, remotePath, deterministicId)
-        return deterministicId
+        queuedTransferIds[dbFile.id] = txResult
+        return txResult
     }
 
     private suspend fun handleTorrentFinished(hash: String) {
-        val t = app.database.torrentDao().getByHash(hash) ?: return
-        if (!t.downloadToCloud) return
-        pauseSeedingForCloudTorrent(t, hash)
-        val activeFiles = app.database.torrentFileDao().getForTorrentSync(t.id)
-            .filter { it.priorityEnum != TorrentFilePriority.SKIP }
-            .sortedWith { a, b ->
-                com.example.data.naturalPathCompare(
-                    a.relativePath.ifBlank { a.fileName },
-                    b.relativePath.ifBlank { b.fileName }
+        val lowerHash = hash.trim().lowercase()
+        val t = app.database.torrentDao().getByHash(lowerHash) ?: return
+        val allFiles = app.database.torrentFileDao().getForTorrentSync(t.id)
+        if (allFiles.isEmpty()) {
+            AppEventLogger.warn(
+                EventCategory.FILE_COMPLETION,
+                "[TORRENT_COMPLETION_GUARD] hash=$lowerHash torrent=${t.name} event=TorrentFinishedAlert deferred=no_db_files_yet"
+            )
+            return
+        }
+
+        // CRITICAL: Never treat libtorrent's TorrentFinishedAlert as proof every app-managed file
+        // is downloaded (files temporarily set to Priority.IGNORE trigger early TorrentFinishedAlert).
+        val verdict = TorrentCompletionGuard.evaluate(
+            downloadToCloud = t.downloadToCloud,
+            allFiles = allFiles,
+            saveDir = t.saveDir
+        )
+
+        if (verdict.hasIncompleteFiles) {
+            restoreIncompleteFilesAndResume(
+                t = t,
+                hash = lowerHash,
+                incomplete = verdict.incompleteFiles,
+                logTag = "[TORRENT_COMPLETION_GUARD]"
+            )
+            return
+        }
+
+        if (!t.downloadToCloud) {
+            if (verdict.status == TorrentCompletionStatus.ALL_DIRECT_COMPLETE) {
+                val prefs = app.preferencesRepository.preferences.first()
+                val snap = snapshotStatus(lowerHash)
+                val shareRatio = if (snap != null && snap.totalDone > 0L) {
+                    snap.totalPayloadUpload.toFloat() / snap.totalDone.toFloat()
+                } else 0f
+                val shouldStop = _activeEngineProfile.value != TorrentEngineProfile.TRADITIONAL ||
+                    TraditionalScheduler.shouldStopSeedingAfterComplete(
+                        behavior = prefs.traditionalSeedingBehaviorEnum,
+                        shareRatio = shareRatio,
+                        ratioLimit = prefs.traditionalSeedRatioLimit
+                    )
+                if (shouldStop) {
+                    pauseSeedingForCloudTorrent(t, lowerHash)
+                }
+                app.database.torrentDao().updateState(t.id, TorrentState.COMPLETED.name, "")
+                AppEventLogger.info(
+                    EventCategory.TORRENT,
+                    "[TORRENT_COMPLETION_GUARD] hash=$lowerHash torrent=${t.name} event=DIRECT_COMPLETE ${verdict.summary()}"
                 )
             }
-        if (activeFiles.isNotEmpty() && activeFiles.any { !it.cloudUploaded }) {
+            return
+        }
+
+        // Cloud mode: all eligible files are validated complete on disk (or already cloud-verified).
+        if (verdict.status == TorrentCompletionStatus.ALL_CLOUD_VERIFIED) {
+            pauseSeedingForCloudTorrent(t, lowerHash)
+            app.database.torrentDao().updateState(t.id, TorrentState.COMPLETED.name, "")
+            AppEventLogger.info(
+                EventCategory.TORRENT,
+                "[TORRENT_COMPLETION_GUARD] hash=$lowerHash torrent=${t.name} event=ALL_CLOUD_VERIFIED ${verdict.summary()}"
+            )
+            return
+        }
+
+        pauseSeedingForCloudTorrent(t, lowerHash)
+        val orderedReady = verdict.readyFiles.sortedWith { a, b ->
+            com.example.data.naturalPathCompare(
+                a.relativePath.ifBlank { a.fileName },
+                b.relativePath.ifBlank { b.fileName }
+            )
+        }
+        if (orderedReady.isNotEmpty()) {
             app.database.torrentDao().updateState(t.id, TorrentState.UPLOADING.name, "")
-            for (f in activeFiles) {
-                if (f.cloudUploaded || f.quarantined) continue
-                val localFile = File(t.saveDir, f.relativePath)
-                if (localFile.exists() && (localFile.length() > 0L || f.sizeBytes == 0L)) {
-                    ensureTransferQueued(t, f, localFile)
-                    if (!activeWorkerUploadKeys.contains(f.id)) {
-                        scope.launch { handleFileCompleted(hash, f.fileIndex) }
-                    }
+            for (f in orderedReady) {
+                if (f.cloudUploaded || f.isUploadVerifiedOrLater || f.quarantined || f.remoteConflict) continue
+                if (f.stageEnum in TorrentCompletionGuard.ALREADY_QUEUED_OR_DONE_STAGES) continue
+                if (!activeWorkerUploadKeys.contains(f.id)) {
+                    scope.launch { handleFileCompleted(lowerHash, f.fileIndex) }
                 }
             }
         }
     }
 
     private suspend fun handleFileCompleted(hash: String, fileIndex: Int) {
-        val t = app.database.torrentDao().getByHash(hash) ?: return
+        val lowerHash = hash.trim().lowercase()
+        val t = app.database.torrentDao().getByHash(lowerHash) ?: return
         val fileRowId = "${t.id}::$fileIndex"
         val fileLock = fileCompletionLocks.getOrPut(fileRowId) { Mutex() }
         fileLock.withLock {
             val dbFile = app.database.torrentFileDao().getById(fileRowId) ?: return@withLock
             if (dbFile.isEffectivePadding || dbFile.priorityEnum == TorrentFilePriority.SKIP) return@withLock
 
-            // Idempotency guard: already uploaded / remote-verified files must never re-enqueue.
+            // Fast-path idempotency guard before touching disk or libtorrent
             if (dbFile.cloudUploaded || dbFile.isUploadVerifiedOrLater) {
                 synchronized(engineLock) {
-                    findHandleUnsafe(hash)?.let { h ->
+                    findHandleUnsafe(lowerHash)?.let { h ->
                         runCatching { h.filePriority(fileIndex, Priority.IGNORE) }
                     }
                 }
                 return@withLock
             }
+            if (t.downloadToCloud && dbFile.stageEnum in TorrentCompletionGuard.ALREADY_QUEUED_OR_DONE_STAGES) {
+                AppEventLogger.info(
+                    EventCategory.FILE_COMPLETION,
+                    "[UPLOAD_DEDUP] hash=$lowerHash file=#$fileIndex(${dbFile.fileName}) skipped=true stage=${dbFile.stageEnum.name} reason=already_queued_or_active"
+                )
+                return@withLock
+            }
 
-            // CRITICAL ORDERING: Verify physical file existence, length, and handle completion
-            // BEFORE committing DOWNLOAD_COMPLETE or locking Priority.IGNORE. If disk flush is
-            // still pending, leave incomplete so the periodic completion ticker retries cleanly.
+            // CRITICAL ORDERING: Verify physical file existence, EXACT length, and handle completion
+            // BEFORE committing DOWNLOAD_COMPLETE or locking Priority.IGNORE.
             val localFile = File(t.saveDir, dbFile.relativePath)
-            val actualLen = if (localFile.exists()) localFile.length() else -1L
-            val physicallyComplete = TraditionalScheduler.isPhysicallyComplete(
-                exists = localFile.exists(),
-                actualLengthBytes = actualLen,
-                expectedSizeBytes = dbFile.sizeBytes
+            val diskExists = localFile.exists() && localFile.isFile
+            val actualLen = if (diskExists) localFile.length() else -1L
+            val physicallyComplete = TorrentCompletionGuard.isFilePhysicallyComplete(
+                actualDiskBytes = actualLen,
+                expectedBytes = dbFile.sizeBytes,
+                diskExists = diskExists
             )
             val handleBytes = synchronized(engineLock) {
-                findHandleUnsafe(hash)?.let { h ->
+                findHandleUnsafe(lowerHash)?.let { h ->
                     runCatching {
                         val prog = h.fileProgress()
                         if (fileIndex in prog.indices) prog[fileIndex] else -1L
@@ -2557,166 +2778,182 @@ class TorrentCloudService : Service() {
                     lastCompletionDeferLogMs[fileRowId] = nowMs
                     AppEventLogger.warn(
                         EventCategory.FILE_COMPLETION,
-                        "Deferred #$fileIndex (${dbFile.fileName}): exists=${localFile.exists()}, disk=${actualLen}/${dbFile.sizeBytes}, handle=${handleBytes}"
+                        "[TORRENT_COMPLETION_GUARD] Deferred hash=$lowerHash #$fileIndex(${dbFile.fileName}) " +
+                            "stage=${dbFile.stageEnum.name} exists=$diskExists disk=$actualLen/${dbFile.sizeBytes}B handle=$handleBytes"
                     )
                 }
                 return@withLock
             }
             lastCompletionDeferLogMs.remove(fileRowId)
 
-            // Commit progress & DOWNLOAD_COMPLETE atomically before setting Priority.IGNORE.
-            val transitionedToComplete = app.database.withTransaction {
-                val fresh = app.database.torrentFileDao().getById(fileRowId) ?: return@withTransaction false
-                if (fresh.cloudUploaded || fresh.isUploadVerifiedOrLater) return@withTransaction false
-                app.database.torrentFileDao().updateProgress(fileRowId, fresh.sizeBytes)
-                if (!fresh.isDownloadDoneOrLater) {
-                    app.database.torrentFileDao().updateStage(fileRowId, FileLifecycleStage.DOWNLOAD_COMPLETE.name)
-                }
-                true
-            }
-            if (!transitionedToComplete) return@withLock
+            val drive = if (t.downloadToCloud) app.database.driveDao().getById(t.targetDriveId) else null
+            val driveReady = drive != null && drive.isMounted && !drive.readOnly
+            val remotePath = if (driveReady && t.downloadToCloud) resolveTorrentRemotePath(t, dbFile) else null
 
-            synchronized(engineLock) {
-                findHandleUnsafe(hash)?.let { h ->
-                    runCatching {
-                        h.filePriority(fileIndex, Priority.IGNORE)
-                        h.saveResumeData()
-                    }
-                }
-            }
+            // Atomic Room @Transaction claim: guarantees only ONE upload job per file completion
+            // even under simultaneous FileCompletedAlert, TorrentFinishedAlert, and sweep callbacks.
+            val claim = UploadCompletionDeduplicator.claimCompletionAndQueueAtomically(
+                db = app.database,
+                torrent = t,
+                fileRowId = fileRowId,
+                localFilePath = localFile.absolutePath,
+                actualDiskBytes = actualLen,
+                targetDriveId = drive?.id,
+                targetDriveLabel = drive?.let { "${it.normalizedLetter} ${it.name}" },
+                remotePath = remotePath,
+                shouldQueueUpload = t.downloadToCloud && driveReady
+            )
 
-            // Direct-to-Device mode keeps files locally!
-            if (!t.downloadToCloud) {
-                app.database.torrentFileDao().updateStage(fileRowId, FileLifecycleStage.COMPLETED.name)
-                val allActive = app.database.torrentFileDao().getForTorrentSync(t.id)
-                    .filter { !it.isEffectivePadding && it.priorityEnum != TorrentFilePriority.SKIP }
-                if (allActive.isNotEmpty() && allActive.all { it.isDownloadDoneOrLater }) {
-                    val prefs = app.preferencesRepository.preferences.first()
-                    val snap = snapshotStatus(hash)
-                    val shareRatio = if (snap != null && snap.totalDone > 0L) {
-                        snap.totalPayloadUpload.toFloat() / snap.totalDone.toFloat()
-                    } else 0f
-                    val shouldStop = _activeEngineProfile.value != TorrentEngineProfile.TRADITIONAL ||
-                        TraditionalScheduler.shouldStopSeedingAfterComplete(
-                            behavior = prefs.traditionalSeedingBehaviorEnum,
-                            shareRatio = shareRatio,
-                            ratioLimit = prefs.traditionalSeedRatioLimit
-                        )
-                    if (shouldStop) {
-                        pauseSeedingForCloudTorrent(t, hash)
-                    }
-                    app.database.torrentDao().updateState(t.id, TorrentState.COMPLETED.name)
-                    DownloadSpeedLogger.recordEvent(
-                        torrentName = t.name,
-                        note = "COMPLETED",
-                        downloadedBytes = t.downloadedBytes,
-                        totalBytes = t.totalBytes
-                    )
-                }
-                return@withLock
-            }
-
-            // If all wanted files are now downloaded, immediately stop seeding to release file locks
-            val wantedNow = app.database.torrentFileDao().getForTorrentSync(t.id)
-                .filter { !it.isEffectivePadding && it.priorityEnum != TorrentFilePriority.SKIP }
-            if (wantedNow.isNotEmpty() && wantedNow.all { it.isDownloadDoneOrLater }) {
-                pauseSeedingForCloudTorrent(t, hash)
-            }
-
-            val drive = app.database.driveDao().getById(t.targetDriveId)
-            if (drive == null || !drive.isMounted || drive.readOnly) {
-                AppEventLogger.warn(
-                    EventCategory.UPLOAD_SCHEDULER,
-                    "Skipped enqueue #$fileIndex (${dbFile.fileName}): drive=${drive?.name ?: "missing"} mounted=${drive?.isMounted} readOnly=${drive?.readOnly}"
-                )
-                return@withLock
-            }
-            if (dbFile.quarantined || dbFile.remoteConflict) {
-                AppEventLogger.warn(
-                    EventCategory.UPLOAD_SCHEDULER,
-                    "Skipped enqueue #$fileIndex (${dbFile.fileName}): quarantined=${dbFile.quarantined} conflict=${dbFile.remoteConflict}"
-                )
-                return@withLock
-            }
-
-            val prefs = app.preferencesRepository.preferences.first()
-            profileHandoverMutex.withLock {
-                if (_activeEngineProfile.value == TorrentEngineProfile.TRADITIONAL) {
-                    applyTraditionalPrioritiesForTorrent(t = t, prefs = prefs)
-                    AppEventLogger.info(
-                        EventCategory.FILE_COMPLETION,
-                        "Traditional completed #$fileIndex (${dbFile.fileName}, ${actualLen}B verified); queuing immediate upload"
-                    )
-                } else {
-                    // IMMEDIATELY advance Priority.DEFAULT to the next eligible DISCOVERED file in strict
-                    // sequential fileIndex order so torrent downloading NEVER pauses while files upload.
-                    val allAfterDone = app.database.torrentFileDao().getForTorrentSync(t.id)
-                        .sortedBy { it.fileIndex }
-                    val nextSequentialFile = allAfterDone.firstOrNull { f ->
-                        f.fileIndex != fileIndex &&
-                            !f.isEffectivePadding &&
-                            !f.isDownloadDoneOrLater &&
-                            !f.isUploadVerifiedOrLater &&
-                            !f.quarantined &&
-                            !f.remoteConflict &&
-                            f.priorityEnum != TorrentFilePriority.SKIP &&
-                            (!t.downloadToCloud || f.sizeBytes <= TeraBoxCloudProvider.MAX_SINGLE_FILE_BYTES)
-                    }
-                    if (nextSequentialFile != null) {
-                        app.database.torrentFileDao().updateStage(nextSequentialFile.id, FileLifecycleStage.DOWNLOADING.name)
+            when (claim) {
+                is CompletionClaimResult.NotFound -> return@withLock
+                is CompletionClaimResult.AlreadyProcessed -> {
+                    if (claim.cloudUploaded) {
                         synchronized(engineLock) {
-                            findHandleUnsafe(hash)?.let { h ->
-                                runCatching {
-                                    h.filePriority(nextSequentialFile.fileIndex, Priority.DEFAULT)
-                                    h.resume()
-                                }
+                            findHandleUnsafe(lowerHash)?.let { h ->
+                                runCatching { h.filePriority(fileIndex, Priority.IGNORE) }
                             }
                         }
-                        BlackBoxLogger.logFileOp("ADVANCE_SEQ_DL", nextSequentialFile.fileName, "index=${nextSequentialFile.fileIndex} decoupled from upload of #$fileIndex")
+                    } else if (claim.reason == "drive_unavailable_saved_download_complete") {
+                        AppEventLogger.warn(
+                            EventCategory.UPLOAD_SCHEDULER,
+                            "[TORRENT_COMPLETION_GUARD] hash=$lowerHash #$fileIndex(${dbFile.fileName}) saved DOWNLOAD_COMPLETE; drive=${drive?.name ?: "missing"} mounted=${drive?.isMounted} readOnly=${drive?.readOnly}"
+                        )
+                    } else {
+                        AppEventLogger.info(
+                            EventCategory.FILE_COMPLETION,
+                            "[UPLOAD_DEDUP] hash=$lowerHash file=#$fileIndex(${dbFile.fileName}) skipped=true stage=${claim.stage.name} reason=${claim.reason}"
+                        )
                     }
-                    AppEventLogger.info(
-                        EventCategory.FILE_COMPLETION,
-                        "Sequential completed #$fileIndex (${dbFile.fileName}); queuing upload and advancing active window"
+                    return@withLock
+                }
+                is CompletionClaimResult.ClaimedDirectComplete -> {
+                    synchronized(engineLock) {
+                        findHandleUnsafe(lowerHash)?.let { h ->
+                            runCatching {
+                                h.filePriority(fileIndex, Priority.IGNORE)
+                                h.saveResumeData()
+                            }
+                        }
+                    }
+                    val allFilesNow = app.database.torrentFileDao().getForTorrentSync(t.id)
+                    val verdict = TorrentCompletionGuard.evaluate(
+                        downloadToCloud = false,
+                        allFiles = allFilesNow,
+                        saveDir = t.saveDir
                     )
+                    if (verdict.status == TorrentCompletionStatus.ALL_DIRECT_COMPLETE) {
+                        val prefs = app.preferencesRepository.preferences.first()
+                        val snap = snapshotStatus(lowerHash)
+                        val shareRatio = if (snap != null && snap.totalDone > 0L) {
+                            snap.totalPayloadUpload.toFloat() / snap.totalDone.toFloat()
+                        } else 0f
+                        val shouldStop = _activeEngineProfile.value != TorrentEngineProfile.TRADITIONAL ||
+                            TraditionalScheduler.shouldStopSeedingAfterComplete(
+                                behavior = prefs.traditionalSeedingBehaviorEnum,
+                                shareRatio = shareRatio,
+                                ratioLimit = prefs.traditionalSeedRatioLimit
+                            )
+                        if (shouldStop) {
+                            pauseSeedingForCloudTorrent(t, lowerHash)
+                        }
+                        app.database.torrentDao().updateState(t.id, TorrentState.COMPLETED.name, "")
+                        DownloadSpeedLogger.recordEvent(
+                            torrentName = t.name,
+                            note = "COMPLETED",
+                            downloadedBytes = t.downloadedBytes,
+                            totalBytes = t.totalBytes
+                        )
+                    } else if (verdict.hasIncompleteFiles) {
+                        AppEventLogger.info(
+                            EventCategory.FILE_COMPLETION,
+                            "[TORRENT_COMPLETION_GUARD] hash=$lowerHash direct file #$fileIndex complete; remaining=${verdict.incompleteFiles.size}"
+                        )
+                    }
+                    return@withLock
+                }
+                is CompletionClaimResult.ClaimedForUpload -> {
+                    queuedTransferIds[fileRowId] = claim.transferId
+                    synchronized(engineLock) {
+                        findHandleUnsafe(lowerHash)?.let { h ->
+                            runCatching {
+                                h.filePriority(fileIndex, Priority.IGNORE)
+                                h.saveResumeData()
+                            }
+                        }
+                    }
+
+                    // Validate ALL eligible files on disk before stopping seeding!
+                    val allFilesNow = app.database.torrentFileDao().getForTorrentSync(t.id)
+                    val verdict = TorrentCompletionGuard.evaluate(
+                        downloadToCloud = true,
+                        allFiles = allFilesNow,
+                        saveDir = t.saveDir
+                    )
+                    if (!verdict.hasIncompleteFiles) {
+                        pauseSeedingForCloudTorrent(t, lowerHash)
+                    }
+
+                    val prefs = app.preferencesRepository.preferences.first()
+                    profileHandoverMutex.withLock {
+                        if (_activeEngineProfile.value == TorrentEngineProfile.TRADITIONAL) {
+                            applyTraditionalPrioritiesForTorrent(t = t, prefs = prefs)
+                            AppEventLogger.info(
+                                EventCategory.FILE_COMPLETION,
+                                "Traditional completed #$fileIndex (${dbFile.fileName}, ${actualLen}B verified); queuing upload tx=${claim.transferId}"
+                            )
+                        } else {
+                            // IMMEDIATELY advance Priority.DEFAULT to the next eligible file in strict
+                            // sequential fileIndex order so torrent downloading NEVER pauses while files upload.
+                            val nextSequentialFile = allFilesNow
+                                .sortedBy { it.fileIndex }
+                                .firstOrNull { f ->
+                                    f.fileIndex != fileIndex &&
+                                        !f.isEffectivePadding &&
+                                        !f.isDownloadDoneOrLater &&
+                                        !f.isUploadVerifiedOrLater &&
+                                        !f.quarantined &&
+                                        !f.remoteConflict &&
+                                        f.priorityEnum != TorrentFilePriority.SKIP &&
+                                        (!t.downloadToCloud || f.sizeBytes <= TeraBoxCloudProvider.MAX_SINGLE_FILE_BYTES)
+                                }
+                            if (nextSequentialFile != null) {
+                                app.database.torrentFileDao().updateStage(nextSequentialFile.id, FileLifecycleStage.DOWNLOADING.name)
+                                synchronized(engineLock) {
+                                    findHandleUnsafe(lowerHash)?.let { h ->
+                                        runCatching {
+                                            h.filePriority(nextSequentialFile.fileIndex, Priority.DEFAULT)
+                                            h.resume()
+                                        }
+                                    }
+                                }
+                                BlackBoxLogger.logFileOp("ADVANCE_SEQ_DL", nextSequentialFile.fileName, "index=${nextSequentialFile.fileIndex} decoupled from upload of #$fileIndex")
+                            }
+                            AppEventLogger.info(
+                                EventCategory.FILE_COMPLETION,
+                                "Sequential completed #$fileIndex (${dbFile.fileName}); tx=${claim.transferId} created=${claim.transferCreated}"
+                            )
+                        }
+                    }
+
+                    app.database.torrentDao().updateState(t.id, TorrentState.UPLOADING.name, "")
+                    UploadScheduler.onFileReadyForUpload(
+                        context = applicationContext,
+                        infoHash = lowerHash,
+                        fileIndex = fileIndex,
+                        torrentId = t.id,
+                        transferId = claim.transferId,
+                        driveId = drive!!.id,
+                        remotePath = remotePath!!,
+                        localPath = localFile.absolutePath,
+                        requiresWifi = prefs.wifiOnlyRemote
+                    )
+                    AppEventLogger.info(
+                        EventCategory.UPLOAD_SCHEDULER,
+                        "[UPLOAD_DEDUP] hash=$lowerHash file=#$fileIndex(${dbFile.fileName}) stage=${claim.previousStage.name}->${claim.newStage.name} tx=${claim.transferId} created=${claim.transferCreated} path=$remotePath"
+                    )
+                    BlackBoxLogger.logFileOp("ENQUEUE_UNIQUE_UPLOAD", remotePath, "work=${TorrentFileUploadWorker.uniqueWorkName(lowerHash, fileIndex)}")
                 }
             }
-
-            // Transition DOWNLOAD_COMPLETE -> UPLOAD_QUEUED and immediately notify UploadScheduler
-            // (unique WorkManager work upload_${infoHash}_${fileIndex}, ExistingWorkPolicy.KEEP).
-            val freshBeforeEnqueue = app.database.torrentFileDao().getById(fileRowId) ?: return@withLock
-            if (freshBeforeEnqueue.cloudUploaded || freshBeforeEnqueue.isUploadVerifiedOrLater) return@withLock
-            val queuedTransferId = ensureTransferQueued(t, freshBeforeEnqueue, localFile)
-            if (queuedTransferId == null) {
-                AppEventLogger.warn(
-                    EventCategory.UPLOAD_SCHEDULER,
-                    "Queue creation returned null for #$fileIndex (${dbFile.fileName})"
-                )
-                return@withLock
-            }
-            val remotePath = resolveTorrentRemotePath(t, freshBeforeEnqueue)
-            if (freshBeforeEnqueue.stageEnum == FileLifecycleStage.DOWNLOAD_COMPLETE ||
-                freshBeforeEnqueue.stageEnum == FileLifecycleStage.DISCOVERED ||
-                freshBeforeEnqueue.stageEnum == FileLifecycleStage.DOWNLOADING
-            ) {
-                app.database.torrentFileDao().updateStage(fileRowId, FileLifecycleStage.UPLOAD_QUEUED.name)
-            }
-            app.database.torrentDao().updateState(t.id, TorrentState.UPLOADING.name, "")
-            UploadScheduler.onFileReadyForUpload(
-                context = applicationContext,
-                infoHash = hash,
-                fileIndex = fileIndex,
-                torrentId = t.id,
-                transferId = queuedTransferId,
-                driveId = drive.id,
-                remotePath = remotePath,
-                localPath = localFile.absolutePath,
-                requiresWifi = prefs.wifiOnlyRemote
-            )
-            AppEventLogger.info(
-                EventCategory.UPLOAD_SCHEDULER,
-                "Enqueued ${dbFile.fileName} -> $remotePath"
-            )
-            BlackBoxLogger.logFileOp("ENQUEUE_UNIQUE_UPLOAD", remotePath, "work=${TorrentFileUploadWorker.uniqueWorkName(hash, fileIndex)}")
         }
     }
 
@@ -2998,25 +3235,60 @@ class TorrentCloudService : Service() {
                 trackerSnapshot[t.id] = trackers
             }
 
-            val activeDbFiles = if (t.downloadToCloud) {
-                app.database.torrentFileDao().getForTorrentSync(t.id).filter { !it.isEffectivePadding && it.priorityEnum != TorrentFilePriority.SKIP }
+            val shouldLoadFiles = snap.hasMetadata && (
+                doHeavyWork || snap.isFinished || t.stateEnum in listOf(TorrentState.UPLOADING, TorrentState.PAUSED_CAP)
+            )
+            val allDbFiles = if (shouldLoadFiles) {
+                app.database.torrentFileDao().getForTorrentSync(t.id)
             } else emptyList()
-            val allCloudUploaded = activeDbFiles.isNotEmpty() && activeDbFiles.all { it.isUploadVerifiedOrLater }
+            val activeDbFiles = if (t.downloadToCloud) {
+                allDbFiles.filter { !it.isEffectivePadding && it.priorityEnum != TorrentFilePriority.SKIP }
+            } else emptyList()
+            // ULTRA-LIGHT I/O guard: only stat() every file on doHeavyWork ticks or when libtorrent
+            // claims snap.isFinished (prevents hundreds of eMMC stat() syscalls per second on TECNO LC7).
+            val shouldRunFullDiskValidation = allDbFiles.isNotEmpty() && (doHeavyWork || snap.isFinished)
+            val completionVerdict = if (shouldRunFullDiskValidation) {
+                TorrentCompletionGuard.evaluate(
+                    downloadToCloud = t.downloadToCloud,
+                    allFiles = allDbFiles,
+                    saveDir = t.saveDir
+                )
+            } else null
+            val hasIncompleteEligibleFiles = completionVerdict?.hasIncompleteFiles == true
+            val allCloudUploaded = completionVerdict?.status == TorrentCompletionStatus.ALL_CLOUD_VERIFIED ||
+                (activeDbFiles.isNotEmpty() && activeDbFiles.all { it.isUploadVerifiedOrLater })
+            val allDirectVerifiedComplete = completionVerdict?.status == TorrentCompletionStatus.ALL_DIRECT_COMPLETE
             val hasPendingCloudUpload = t.downloadToCloud && !allCloudUploaded && (
                 uploadingKeys.any { it.startsWith("${t.id}::") } ||
                     activeWorkerUploadKeys.any { it.startsWith("${t.id}::") } ||
-                    snap.isFinished ||
-                    activeDbFiles.any { !it.isUploadVerifiedOrLater && !it.quarantined && !it.remoteConflict && it.sizeBytes > 0L && it.downloadedBytes >= it.sizeBytes }
+                    (completionVerdict != null && completionVerdict.readyFiles.isNotEmpty() && !hasIncompleteEligibleFiles)
                 )
 
-            if (t.downloadToCloud && snap.isFinished && !allCloudUploaded) {
+            // Guard against premature libtorrent snap.isFinished when sequential files are temporarily IGNORE
+            if (snap.isFinished && hasIncompleteEligibleFiles &&
+                t.stateEnum !in listOf(TorrentState.PAUSED, TorrentState.PAUSED_CAP, TorrentState.ERROR, TorrentState.COMPLETED)
+            ) {
+                val lastGuardMs = lastGuardRecoveryMsByTorrent[t.id] ?: 0L
+                if (nowMs - lastGuardMs >= 15_000L) {
+                    lastGuardRecoveryMsByTorrent[t.id] = nowMs
+                    restoreIncompleteFilesAndResume(
+                        t = t,
+                        hash = hash,
+                        incomplete = completionVerdict!!.incompleteFiles,
+                        logTag = "[TORRENT_COMPLETION_GUARD]",
+                        triggerWindowRecalc = false
+                    )
+                }
+            } else if (t.downloadToCloud && !allCloudUploaded && completionVerdict != null &&
+                !hasIncompleteEligibleFiles && completionVerdict.readyFiles.isNotEmpty()
+            ) {
                 pauseSeedingForCloudTorrent(t, hash)
             }
 
             val hasTorrentBacklog = t.downloadToCloud && activeDbFiles.any {
                 !it.localDeleted && (it.isDownloadDoneOrLater || (it.sizeBytes > 0L && it.downloadedBytes >= it.sizeBytes))
             }
-            val shouldPauseThisForBuffer = t.downloadToCloud && !snap.isFinished && shouldPauseForUploadBuffer(
+            val shouldPauseThisForBuffer = t.downloadToCloud && (!snap.isFinished || hasIncompleteEligibleFiles) && shouldPauseForUploadBuffer(
                 sandboxBytes = sandboxBytes,
                 pauseThreshold = pauseThreshold,
                 isLargeTorrentCapActive = isLargeCapActive,
@@ -3060,7 +3332,7 @@ class TorrentCloudService : Service() {
                 }
                 hasPendingCloudUpload -> TorrentState.UPLOADING
                 t.downloadToCloud && allCloudUploaded -> TorrentState.COMPLETED
-                !t.downloadToCloud && snap.isFinished -> TorrentState.COMPLETED
+                !t.downloadToCloud && allDirectVerifiedComplete -> TorrentState.COMPLETED
                 snap.hasMetadata -> TorrentState.DOWNLOADING
                 else -> TorrentState.METADATA
             }
@@ -3093,12 +3365,25 @@ class TorrentCloudService : Service() {
                 var waitingForUpload = 0
                 for (dbFile in orderedDbFiles) {
                     if (dbFile.isUploadVerifiedOrLater || dbFile.quarantined || dbFile.remoteConflict) continue
+                    // Fast DB filter BEFORE hitting filesystem stat() — preserves eMMC I/O & battery
+                    val candidateStageDone = dbFile.stageEnum.isDownloadDoneOrLater ||
+                        (dbFile.sizeBytes > 0L && dbFile.downloadedBytes >= dbFile.sizeBytes)
+                    if (!candidateStageDone) continue
+                    if (dbFile.stageEnum in TorrentCompletionGuard.ALREADY_QUEUED_OR_DONE_STAGES) {
+                        if (!activeWorkerUploadKeys.contains(dbFile.id)) waitingForUpload++
+                        continue
+                    }
                     val localFile = File(t.saveDir, dbFile.relativePath)
-                    val isCompleteOnDisk = localFile.exists() && (dbFile.sizeBytes == 0L || localFile.length() >= dbFile.sizeBytes) && (snap.isFinished || dbFile.downloadedBytes >= dbFile.sizeBytes)
+                    val diskExists = localFile.exists() && localFile.isFile
+                    val actualDiskLen = if (diskExists) localFile.length() else -1L
+                    // NEVER trust bare snap.isFinished — require exact physical byte match!
+                    val isCompleteOnDisk = TorrentCompletionGuard.isFilePhysicallyComplete(
+                        actualDiskBytes = actualDiskLen,
+                        expectedBytes = dbFile.sizeBytes,
+                        diskExists = diskExists
+                    )
                     if (isCompleteOnDisk) {
                         if (!activeWorkerUploadKeys.contains(dbFile.id)) waitingForUpload++
-                        // Make sure file appears in Transfers tab right away as QUEUED
-                        ensureTransferQueued(t, dbFile, localFile)
                         val liveUploads = maxOf(activeWorkerUploadKeys.size, UploadScheduler.activeCount())
                         if (!lowRamNow && !activeWorkerUploadKeys.contains(dbFile.id) && liveUploads + queuedSweepUploads < globalUploadCap) {
                             val nextRetry = uploadNextRetryMs[dbFile.id] ?: 0L
@@ -3241,46 +3526,21 @@ class TorrentCloudService : Service() {
         updateNotification(notifTitle, notifBody)
     }
 
-    private fun resumeFileFor(t: TorrentEntity): File? {
-        val f = if (t.resumeDataPath.isNotBlank()) File(t.resumeDataPath)
-        else File(resumeDataDir, "${t.id}.fastresume")
-        return f.takeIf { it.exists() && it.length() > 0L }
+    private suspend fun resumeFileFor(t: TorrentEntity): File? {
+        return fastResumeStore.readExisting(t.infoHash, t.id, t.resumeDataPath)
     }
 
     private suspend fun persistResumeData(infoHash: String, bytes: ByteArray) {
         if (bytes.isEmpty()) return
         val t = app.database.torrentDao().getByHash(infoHash) ?: return
-        runCatching {
-            resumeDataDir.mkdirs()
-            val out = File(resumeDataDir, "${t.id}.fastresume")
-            val tmp = File(resumeDataDir, "${t.id}.fastresume.tmp")
-            val bak = File(resumeDataDir, "${t.id}.fastresume.bak")
-            java.io.FileOutputStream(tmp).use { fos ->
-                fos.write(bytes)
-                fos.flush()
-                runCatching { fos.fd.sync() }
-            }
-            // Strict atomic swap: never overwrite existing .fastresume directly in place
-            var swapped = tmp.renameTo(out)
-            if (!swapped) {
-                runCatching { if (bak.exists()) bak.delete() }
-                val backedUp = if (out.exists()) out.renameTo(bak) else false
-                swapped = tmp.renameTo(out)
-                if (!swapped && backedUp && !out.exists()) {
-                    bak.renameTo(out)
-                }
-                if (swapped) {
-                    runCatching { if (bak.exists()) bak.delete() }
-                }
-            }
-            if (swapped) {
-                if (t.resumeDataPath != out.absolutePath) {
-                    app.database.torrentDao().updateResumeDataPath(t.id, out.absolutePath)
-                }
-            } else {
-                runCatching { tmp.delete() }
-                AppEventLogger.warn(EventCategory.TORRENT, "Atomic .fastresume swap failed for ${t.name} — kept previous copy intact")
-            }
+        val result = fastResumeStore.persist(
+            infoHash = infoHash,
+            torrentId = t.id,
+            torrentName = t.name,
+            bytes = bytes
+        )
+        if (result.success && t.resumeDataPath != result.targetPath) {
+            app.database.torrentDao().updateResumeDataPath(t.id, result.targetPath)
         }
     }
 
@@ -3316,24 +3576,53 @@ class TorrentCloudService : Service() {
     private suspend fun reconcileInterruptedUploads(prefs: AppPreferences) {
         val torrents = app.database.torrentDao().getAllSync()
         for (t in torrents) {
-            if (!t.downloadToCloud) continue
             val lowerHash = t.infoHash.lowercase()
-            val uploadedLedger = if (lowerHash.length == 40) {
+            val uploadedLedger = if (t.downloadToCloud && lowerHash.length == 40) {
                 app.database.torrentTaskLedgerDao().getUploadedIndices(lowerHash).toSet()
             } else emptySet()
             val dbFiles = app.database.torrentFileDao().getForTorrentSync(t.id)
             var reconciledCount = 0
-            for (f in dbFiles) {
-                if (f.fileIndex in uploadedLedger && !f.cloudUploaded) {
-                    app.database.torrentFileDao().markUploadedAndDeleted(f.id, deleted = false)
-                    reconciledCount++
+            if (t.downloadToCloud) {
+                for (f in dbFiles) {
+                    if (f.fileIndex in uploadedLedger && !f.cloudUploaded) {
+                        app.database.torrentFileDao().markUploadedAndDeleted(f.id, deleted = false)
+                        reconciledCount++
+                    }
+                }
+                if (reconciledCount > 0) {
+                    AppEventLogger.info(EventCategory.CLOUD, "[FILE_RECONCILIATION] Reconciled $reconciledCount verified file(s) from ledger for ${t.name}")
+                }
+                if (prefs.autoUploadDeleteAfter && lowerHash.length == 40) {
+                    sweepDeferredDeletions(t, lowerHash)
                 }
             }
-            if (reconciledCount > 0) {
-                AppEventLogger.info(EventCategory.CLOUD, "Reconciled $reconciledCount verified file(s) from ledger for ${t.name}")
-            }
-            if (prefs.autoUploadDeleteAfter && lowerHash.length == 40) {
-                sweepDeferredDeletions(t, lowerHash)
+
+            // Detect stranded partial files on startup (never delete or truncate partial files;
+            // restore priority and keep torrent active in Downloads; skip cloud-verified files).
+            val refreshedFiles = app.database.torrentFileDao().getForTorrentSync(t.id)
+            if (refreshedFiles.isNotEmpty() && t.stateEnum !in listOf(TorrentState.PAUSED, TorrentState.ERROR)) {
+                val verdict = TorrentCompletionGuard.evaluate(
+                    downloadToCloud = t.downloadToCloud,
+                    allFiles = refreshedFiles,
+                    saveDir = t.saveDir
+                )
+                val stranded = verdict.incompleteFiles.filter { detail ->
+                    val entity = refreshedFiles.firstOrNull { it.id == detail.fileId }
+                    entity != null && TorrentCompletionGuard.isStrandedPartial(
+                        file = entity,
+                        diskExists = detail.diskExists,
+                        actualDiskBytes = detail.actualDiskBytes,
+                        downloadToCloud = t.downloadToCloud
+                    )
+                }
+                if (stranded.isNotEmpty() && (t.stateEnum == TorrentState.COMPLETED || t.stateEnum == TorrentState.UPLOADING || stranded.any { it.previousStage in setOf(FileLifecycleStage.DOWNLOAD_COMPLETE, FileLifecycleStage.UPLOAD_QUEUED) })) {
+                    restoreIncompleteFilesAndResume(
+                        t = t,
+                        hash = lowerHash,
+                        incomplete = stranded,
+                        logTag = "[FILE_RECONCILIATION]"
+                    )
+                }
             }
         }
     }
@@ -4372,6 +4661,29 @@ class TorrentCloudService : Service() {
                     h.filePriority(fileIndex, Priority.IGNORE)
                     h.saveResumeData()
                 }
+            }
+        }
+
+        /**
+         * Restores a stranded partial file's libtorrent priority to DEFAULT and resumes its handle.
+         * Returns the previous priority name if changed, or null if the handle was unavailable.
+         */
+        fun restoreFilePriorityAndResume(infoHash: String, fileIndex: Int): String? {
+            synchronized(sessionLock) {
+                val mgr = activeSessionRef ?: return null
+                val cleanHash = infoHash.trim().lowercase()
+                if (cleanHash.length != 40) return null
+                return runCatching {
+                    val h = mgr.find(Sha1Hash.parseHex(cleanHash))?.takeIf { it.isValid } ?: return@runCatching null
+                    val prev = runCatching { h.filePriority(fileIndex) }.getOrNull()
+                    if (prev == null || prev == Priority.IGNORE) {
+                        h.filePriority(fileIndex, Priority.DEFAULT)
+                    }
+                    h.setFlags(TorrentFlags.AUTO_MANAGED)
+                    h.resume()
+                    h.saveResumeData()
+                    prev?.name ?: "UNKNOWN"
+                }.getOrNull()
             }
         }
 

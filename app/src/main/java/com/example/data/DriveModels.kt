@@ -595,6 +595,7 @@ data class AppPreferences(
     val maxUploadKbps: Int = 0,   // 0 = Unlimited
     val maxConcurrentUploads: Int = 2, // 1..4 concurrent TeraBox file uploads (default 2)
     val uploadBandwidthLimitKbps: Int = 0, // 0 = Unlimited cloud upload rate limit (KB/s)
+    val autoReplaceIncompleteUploads: Boolean = true, // Confirmed Phase 1 default: ON for smaller/incomplete remote files only
     val saveCredentialsSecurely: Boolean = true,
     val themeMode: String = "DARK", // DARK, LIGHT, or SYSTEM
     val animationsEnabled: Boolean = true,
@@ -647,7 +648,27 @@ data class AppPreferences(
     val ipFilterEnabled: Boolean = false,
     val ipFilterPath: String = "",
     val ipFilterApplyToTrackers: Boolean = true,
-    val bannedIpsText: String = ""
+    val bannedIpsText: String = "",
+    // Complete Profile Backup & Restore
+    val autoBackupEnabled: Boolean = true,
+    val autoBackupFrequency: String = "EVERY_6_HOURS", // EVERY_6_HOURS, EVERY_12_HOURS, DAILY, EVERY_3_DAYS, WEEKLY
+    val autoBackupMaxRetained: Int = 10,
+    val autoBackupIncludeDiagnostics: Boolean = true,
+    val autoBackupEncrypt: Boolean = false,
+    val autoBackupDestinationUri: String = "",
+    val autoBackupCloudDriveId: String = "",
+    val autoBackupCloudFolderPath: String = "/Backups/GaliiAirDriw",
+    val lastBackupTimestampMs: Long = 0L,
+    val lastBackupSizeBytes: Long = 0L,
+    val lastBackupStatus: String = "",
+    val lastBackupDestinationLabel: String = "",
+    val lastSafBackupTimestampMs: Long = 0L,
+    val lastSafBackupSizeBytes: Long = 0L,
+    val lastSafBackupStatus: String = "",
+    val lastSafBackupFileName: String = "",
+    val lastSafBackupVerified: Boolean = false,
+    val nextBackupTimestampMs: Long = 0L,
+    val lastRestoreResult: String = ""
 ) {
     val hasRemoteServerPin: Boolean
         get() = remoteServerPinHash.isNotBlank() && remoteServerPinSalt.isNotBlank()

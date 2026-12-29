@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -61,7 +62,12 @@ import com.example.diagnostics.DiagnosticsAnalyzer
 import com.example.diagnostics.DiagnosticsReport
 import com.example.diagnostics.DownloadSpeedLogger
 import com.example.diagnostics.EventCategory
+import com.example.protocol.ConflictResolutionResult
+import com.example.protocol.ConflictTaskUiState
+import com.example.protocol.RemoteConflictOperations
 import com.example.protocol.TeraBoxCloudProvider
+import com.example.workers.RemoteConflictCoordinator
+import com.example.workers.TorrentFileUploadWorker
 import kotlinx.coroutines.CoroutineExceptionHandler
 import com.example.torrent.LibreTorrentBridge
 import com.example.torrent.ProfileSwitchState
@@ -195,6 +201,38 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
 
     val uploadSchedulerState: StateFlow<UploadSchedulerState> = UploadScheduler.state
     val reconcileStatus: StateFlow<ReconcileStatus> = ReconcileWorker.status
+
+    private val conflictCoordinator = RemoteConflictCoordinator(
+        db = db,
+        operationsFactory = { drive ->
+            DriveClientFactory.create(app, drive) as? RemoteConflictOperations
+        },
+        isAutoReplaceIncompleteEnabled = {
+            prefsRepo.preferences.first().autoReplaceIncompleteUploads
+        },
+        isWifiOnlyEnabled = {
+            prefsRepo.preferences.first().wifiOnlyRemote
+        },
+        enqueueUpload = { req ->
+            TorrentFileUploadWorker.enqueueUnique(
+                context = app,
+                infoHash = req.infoHash,
+                fileIndex = req.fileIndex,
+                torrentId = req.torrentId,
+                transferId = req.transferId,
+                driveId = req.driveId,
+                remotePath = req.remotePath,
+                localPath = req.localPath,
+                requiresWifi = req.requiresWifi
+            )
+        },
+        onTaskVerifiedExternally = { torrentId, infoHash, fileIndex ->
+            TorrentCloudService.onWorkerUploadVerified(torrentId, infoHash, fileIndex, deleted = false)
+            TorrentCloudService.sendAction(app, TorrentCloudService.ACTION_WORKER_VERIFIED, torrentId)
+        }
+    )
+
+    val conflictUiStates: StateFlow<Map<String, ConflictTaskUiState>> = conflictCoordinator.uiStates
 
     val activeTransferRows: StateFlow<List<TorrentFileEntity>> = db.torrentFileDao().observeActiveTransferRows()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -961,7 +999,49 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
 
     // Transfer Controls
     fun cancelTransfer(id: String) = transferEngine.cancel(id)
-    fun retryTransfer(t: TransferEntity) = transferEngine.retry(t)
+
+    fun retryTransfer(t: TransferEntity) {
+        if (t.sourceDriveId == "torrent_sandbox" || t.id.startsWith("tor_tx_")) {
+            viewModelScope.launch {
+                val res = conflictCoordinator.retryWithFreshMetadata(t.id)
+                emitConflictResultMessage(res)
+            }
+        } else {
+            transferEngine.retry(t)
+        }
+    }
+
+    fun replaceConflictTransfer(t: TransferEntity) {
+        viewModelScope.launch {
+            val res = conflictCoordinator.replaceConflictFile(t.id)
+            emitConflictResultMessage(res)
+        }
+    }
+
+    fun deleteRemoteConflictTransfer(t: TransferEntity) {
+        viewModelScope.launch {
+            val res = conflictCoordinator.deleteRemoteOnly(t.id)
+            emitConflictResultMessage(res)
+        }
+    }
+
+    fun skipAndVerifyConflictTransfer(t: TransferEntity) {
+        viewModelScope.launch {
+            val res = conflictCoordinator.skipAndVerifyExisting(t.id)
+            emitConflictResultMessage(res)
+        }
+    }
+
+    private fun emitConflictResultMessage(result: ConflictResolutionResult) {
+        when (result) {
+            is ConflictResolutionResult.ReplacedAndQueued -> emitMessage(result.message)
+            is ConflictResolutionResult.RemoteDeleted -> emitMessage(result.message)
+            is ConflictResolutionResult.SkippedAndVerified -> emitMessage(result.message)
+            is ConflictResolutionResult.RetryQueued -> emitMessage(result.message)
+            is ConflictResolutionResult.ConflictDetected -> emitMessage("${result.info.kind.label}: choose an action on the upload card")
+            is ConflictResolutionResult.Error -> emitMessage(result.message)
+        }
+    }
     fun clearFinishedTransfers() {
         viewModelScope.launch {
             transferDao.clearFinished()
@@ -1714,6 +1794,13 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
         TeraBoxCloudProvider.uplinkGuardEnabled = enabled
         prefsRepo.setUplinkGuardEnabled(enabled)
         emitMessage(if (enabled) "Uplink Guard ON (caps UL while DL > 600 KB/s)" else "Uplink Guard OFF (full upload always)")
+    }
+    fun updateAutoReplaceIncompleteUploads(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setAutoReplaceIncompleteUploads(enabled)
+        emitMessage(
+            if (enabled) "Auto-replace incomplete remote uploads ON"
+            else "Auto-replace incomplete remote uploads OFF — always ask first"
+        )
     }
     fun updateLastTorrentAddMode(mode: String) = viewModelScope.launch { prefsRepo.setLastTorrentAddMode(mode) }
     fun clearSandboxTemp() {

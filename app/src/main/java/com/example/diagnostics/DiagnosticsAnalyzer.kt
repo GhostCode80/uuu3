@@ -287,8 +287,9 @@ object DiagnosticsAnalyzer {
 
         val insights = ArrayList<DiagnosticInsight>()
 
-        // 1. MEMORY PRESSURE (evidence-backed — NO blind 200 -> 120 recommendation!)
-        if (trimCount >= 3 || criticalTrimCount >= 1 || lowRamSamples >= 3 || processRestartEvents >= 1) {
+        // 1. MEMORY PRESSURE (distinguish isolated trim callbacks from genuine low RAM / high PSS)
+        val hasRealMemoryPressure = lowRamSamples >= 3 || processRestartEvents >= 1 || peakPssMb >= 400L || (minRamValue in 1L..349L)
+        if (hasRealMemoryPressure || criticalTrimCount >= 2 || trimCount >= 5) {
             val memDetail = buildString {
                 append("tier=$tierLabel, activeCap=$actualConnCap (pref=${prefs.maxGlobalConnections}), ")
                 append("trim=$trimCount (critical=$criticalTrimCount), <350MB=$lowRamSamples")
@@ -304,8 +305,8 @@ object DiagnosticsAnalyzer {
             }
             insights.add(
                 DiagnosticInsight(
-                    title = "Memory Pressure Detected",
-                    severity = if (criticalTrimCount >= 1 || lowRamSamples >= 3) InsightSeverity.CRITICAL else InsightSeverity.WARNING,
+                    title = if (hasRealMemoryPressure) "Memory Pressure Detected" else "Frequent OS Trim Callbacks (RAM Healthy)",
+                    severity = if (hasRealMemoryPressure) InsightSeverity.CRITICAL else InsightSeverity.WARNING,
                     category = "MEMORY",
                     recommendation = "$memDetail. $action"
                 )
@@ -333,10 +334,10 @@ object DiagnosticsAnalyzer {
             val mb = (topChunk / (1024 * 1024)).coerceAtLeast(1)
             insights.add(
                 DiagnosticInsight(
-                    title = "Upload Session / Merge Bottleneck",
-                    severity = if (errno31355 >= 2) InsightSeverity.CRITICAL else InsightSeverity.WARNING,
+                    title = if (errno31355 >= 1) "Upload Session Refreshes (errno 31355)" else "Upload Session / Merge Delay",
+                    severity = InsightSeverity.WARNING,
                     category = "UPLOAD SESSION",
-                    recommendation = "errno31355=$errno31355 (${mb}MB chunks), precreateP95=${sessionCreateP95}ms, mergeP95=${mergeP95}ms. Remote /api/list verification and idempotent merge recovery are active to avoid re-uploading verified chunks."
+                    recommendation = "errno31355=$errno31355 (${mb}MB chunks), precreateP95=${sessionCreateP95}ms, mergeP95=${mergeP95}ms. Session expiry is isolated from global server throttling; /api/list verification and block_list chunk reuse handle recovery safely."
                 )
             )
         } else {
@@ -386,12 +387,15 @@ object DiagnosticsAnalyzer {
 
         // 6. TORRENT ENGINE & SPEED
         if (stallTriggers >= 3) {
+            val cfgThreshKb = prefs.stallMinSpeedKbps.coerceIn(10, 500)
+            val cfgDurSec = prefs.stallCheckIntervalSec.coerceIn(5, 300)
+            val cfgGraceSec = prefs.stallGracePeriodSec.coerceIn(5, 120)
             insights.add(
                 DiagnosticInsight(
                     title = "Torrent Engine Stalls Detected",
                     severity = InsightSeverity.WARNING,
                     category = "TORRENT ENGINE",
-                    recommendation = "Watchdog triggered $stallTriggers time(s). Verify healthy seed counts and adjust Min Speed Threshold (default 30 KB/s) or Low-Speed Duration (default 20s) with 15s grace."
+                    recommendation = "Watchdog triggered $stallTriggers time(s) under active config: Min Speed=${cfgThreshKb} KB/s, Low-Speed Duration=${cfgDurSec}s, Grace=${cfgGraceSec}s. Check peer/seed counts before lowering threshold further."
                 )
             )
         }

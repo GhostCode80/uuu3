@@ -769,12 +769,14 @@ object BlackBoxLogger {
         operationId: String = "",
         errorClass: String = "",
         retryAttempt: Int? = null,
-        extraMeta: Map<String, Any?> = emptyMap()
+        extraMeta: Map<String, Any?> = emptyMap(),
+        level: BlackBoxLevel? = null
     ) {
         val isErr = (errno != null && errno != 0) || httpStatus >= 400 ||
             detail.contains("timeout", true) || detail.contains("stall", true) || errorClass.isNotBlank()
-        val lvl = when {
-            errno == 31355 || httpStatus >= 500 || detail.contains("timeout", true) -> BlackBoxLevel.ERROR
+        val lvl = level ?: when {
+            httpStatus >= 500 || detail.contains("timeout", true) -> BlackBoxLevel.ERROR
+            errno == 31355 -> BlackBoxLevel.WARN
             isErr -> BlackBoxLevel.WARN
             else -> BlackBoxLevel.INFO
         }

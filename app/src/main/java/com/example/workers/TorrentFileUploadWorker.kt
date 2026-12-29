@@ -156,7 +156,15 @@ class TorrentFileUploadWorker(
         }
         if (fencingToken == null) {
             UploadScheduler.release(fileRowId)
-            BlackBoxLogger.logFileOp("UPLOAD_LOCK_HELD", localFile.absolutePath, "transfer=$transferId owner=$lockOwner skipped")
+            val txExists = db.transferDao().getById(transferId) != null
+            if (!txExists) {
+                AppEventLogger.warn(
+                    EventCategory.CLOUD,
+                    "[UPLOAD_DEDUP] Missing TransferEntity for transfer=$transferId file=$fileRowId — keeping file at ${dbFile.stageEnum.name} for recovery"
+                )
+            } else {
+                BlackBoxLogger.logFileOp("UPLOAD_LOCK_HELD", localFile.absolutePath, "transfer=$transferId owner=$lockOwner skipped")
+            }
             return Result.success()
         }
 
@@ -271,6 +279,7 @@ class TorrentFileUploadWorker(
                     beforeChunk = {
                         verifyOrRenewLockOrThrow()
                     },
+                    autoReplaceIncomplete = prefs.autoReplaceIncompleteUploads,
                     onProgress = onProgress
                 )
             } else {
@@ -320,10 +329,26 @@ class TorrentFileUploadWorker(
                 db.transferDao().pruneCompletedHistory(CompletionNotifier.MAX_COMPLETED_HISTORY)
             }
 
-            // 3. Check shared-piece safety across ALL overlapping pieces before deleting local file
+            // 3. Check shared-piece safety across ALL overlapping pieces — include physically
+            // incomplete sibling files even if their DB stage was prematurely marked complete.
             val allFiles = db.torrentFileDao().getForTorrentSync(torrentId)
             val unfinishedIndices = allFiles
-                .filter { !it.isDownloadDoneOrLater && !it.quarantined && !it.isEffectivePadding && it.priorityEnum != TorrentFilePriority.SKIP && it.fileIndex != fileIndex }
+                .filter { f ->
+                    if (f.fileIndex == fileIndex || f.cloudUploaded || f.isUploadVerifiedOrLater ||
+                        f.quarantined || f.isEffectivePadding || f.priorityEnum == TorrentFilePriority.SKIP
+                    ) {
+                        false
+                    } else if (!f.stageEnum.isDownloadDoneOrLater) {
+                        true
+                    } else {
+                        val siblingFile = if (torrent.saveDir.isNotBlank()) {
+                            File(torrent.saveDir, f.relativePath.ifBlank { f.fileName })
+                        } else null
+                        val siblingExists = siblingFile != null && siblingFile.exists() && siblingFile.isFile
+                        val siblingLen = if (siblingExists) siblingFile!!.length() else -1L
+                        !com.example.torrent.TorrentCompletionGuard.isFilePhysicallyComplete(siblingLen, f.sizeBytes, siblingExists)
+                    }
+                }
                 .map { it.fileIndex }
                 .toSet()
 
@@ -394,7 +419,7 @@ class TorrentFileUploadWorker(
                     transferred = 0L,
                     total = expectedBytes,
                     speed = 0L,
-                    error = e.message ?: "Remote path conflict"
+                    error = e.conflictInfo.toErrorMessage()
                 )
             }
             AppEventLogger.warn(EventCategory.CLOUD, e.message ?: "Remote path conflict for ${dbFile.fileName}")

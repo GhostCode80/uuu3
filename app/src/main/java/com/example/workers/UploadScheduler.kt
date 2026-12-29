@@ -32,6 +32,7 @@ enum class UploadThrottleReason(val label: String) {
     NONE(""),
     HIGH_LATENCY("Network congestion • stepped down"),
     SERVER_THROTTLING("TeraBox server throttling • holding slots"),
+    SESSION_ERROR("Upload session refresh • retrying"),
     STORAGE_SLOW("Slow local storage reads • stepped down"),
     NETWORK_ERRORS("Timeouts/socket resets • stepped down"),
     LOW_MEMORY("Low RAM • stepped down")
@@ -54,6 +55,8 @@ data class UploadThrottleTelemetry(
     val timeoutRate: Float = 0f,
     val retryRate: Float = 0f,
     val serverThrottleEvents: Int = 0,
+    val sessionErrorEvents: Int = 0,
+    val trimCallbackEvents: Int = 0,
     val dominantBottleneck: String = "NONE",
     val serverThrottleHoldActive: Boolean = false
 )
@@ -141,6 +144,7 @@ object UploadScheduler {
     private var elevatedStreak = 0
     private var healthyChunkStreak = 0
     private var consecutiveErrors = 0
+    private var trimStreakOnHealthyRam = 0
     private var lastStepChangeMs = 0L
     private var networkThrottleUntilMs = 0L
     private var serverThrottleUntilMs = 0L
@@ -148,7 +152,10 @@ object UploadScheduler {
     private var memoryHardClampToOne = false
     private var activeThrottleReason = UploadThrottleReason.NONE
     private var serverThrottleCount = 0
+    private var sessionErrorCount = 0
+    private var trimCallbackCount = 0
     private var waitingCount = 0
+    private val queuedSinceByFile = linkedMapOf<String, Long>()
 
     private val _state = MutableStateFlow(UploadSchedulerState())
     val state: StateFlow<UploadSchedulerState> = _state.asStateFlow()
@@ -194,7 +201,21 @@ object UploadScheduler {
     ): Boolean {
         if (activeSlotMap.containsKey(fileRowId)) return true
         val cap = (maxSlotsOverride ?: computeEffectiveConcurrencyLocked(nowMs)).coerceIn(MIN_CONCURRENCY, MAX_CONCURRENCY)
-        if (activeSlotMap.size >= cap) return false
+        if (activeSlotMap.size >= cap) {
+            queuedSinceByFile.putIfAbsent(fileRowId, nowMs)
+            return false
+        }
+        // Queue fairness: if another file has waited > 60s and we have only 1 free slot left,
+        // prioritize the oldest waiting file unless this caller IS the oldest waiter.
+        val oldestWaiter = queuedSinceByFile.entries.minByOrNull { it.value }
+        if (oldestWaiter != null && oldestWaiter.key != fileRowId &&
+            (nowMs - oldestWaiter.value) >= 60_000L &&
+            activeSlotMap.size + 1 >= cap
+        ) {
+            queuedSinceByFile.putIfAbsent(fileRowId, nowMs)
+            return false
+        }
+        queuedSinceByFile.remove(fileRowId)
         activeSlotMap[fileRowId] = ActiveUploadSlot(
             fileRowId = fileRowId,
             torrentId = torrentId,
@@ -205,6 +226,12 @@ object UploadScheduler {
         )
         publishStateLocked(nowMs)
         return true
+    }
+
+    @Synchronized
+    fun oldestWaiterMs(nowMs: Long = System.currentTimeMillis()): Long {
+        val oldest = queuedSinceByFile.values.minOrNull() ?: return 0L
+        return (nowMs - oldest).coerceAtLeast(0L)
     }
 
     @Synchronized
@@ -301,8 +328,9 @@ object UploadScheduler {
     @Synchronized
     fun recordSessionCreateLatency(latencyMs: Long, errno: Int = 0, nowMs: Long = System.currentTimeMillis()) {
         if (latencyMs >= 0L) pushSample(sessionCreateWindow, latencyMs)
-        if (errno == 31355 || errno == 4000023 || errno == 4000020) {
-            recordServerThrottleInternal("PRECREATE errno=$errno", nowMs)
+        when (errno) {
+            31355 -> recordSessionErrorInternal("PRECREATE errno=31355", nowMs)
+            4000023, 4000020 -> recordServerThrottleInternal("PRECREATE errno=$errno", nowMs)
         }
         publishStateLocked(nowMs)
     }
@@ -310,13 +338,38 @@ object UploadScheduler {
     @Synchronized
     fun recordMergeLatency(latencyMs: Long, errno: Int = 0, httpStatus: Int = 200, nowMs: Long = System.currentTimeMillis()) {
         if (latencyMs >= 0L) pushSample(mergeLatencyWindow, latencyMs)
-        if (errno == 31355 || httpStatus == 429 || httpStatus >= 500) {
+        if (errno == 31355) {
+            // Session expired/invalid — NEVER trigger global server throttling
+            recordSessionErrorInternal("MERGE errno=31355 http=$httpStatus", nowMs)
+        } else if (httpStatus == 429 || httpStatus >= 500) {
             recordServerThrottleInternal("MERGE http=$httpStatus errno=$errno", nowMs)
         } else if (latencyMs > MERGE_LATENCY_WARN_MS && httpStatus in 200..299 && errno == 0) {
             // Slow merge hints at server processing delay — hold concurrency without stepping up
             serverThrottleUntilMs = maxOf(serverThrottleUntilMs, nowMs + RECOVERY_STEP_COOLDOWN_MS)
         }
         publishStateLocked(nowMs)
+    }
+
+    /**
+     * Records an upload-session lifecycle error (e.g., TeraBox errno=31355 or stale uploadId).
+     * Explicitly separated from [recordServerThrottle]: never reduces global adaptiveCap or
+     * sets serverThrottleUntilMs, so healthy parallel uploads continue unimpeded.
+     */
+    @Synchronized
+    fun recordSessionError(detail: String = "", nowMs: Long = System.currentTimeMillis()) {
+        recordSessionErrorInternal(detail, nowMs)
+        publishStateLocked(nowMs)
+    }
+
+    private fun recordSessionErrorInternal(detail: String, nowMs: Long) {
+        sessionErrorCount++
+        pushOutcome(OutcomeSample(isTimeout = false, isRetry = false, isServerThrottle = false))
+        runCatching {
+            AppEventLogger.warn(
+                EventCategory.CLOUD,
+                "Upload session error (isolated from global throttling): ${detail.take(120)}"
+            )
+        }
     }
 
     @Synchronized
@@ -389,20 +442,84 @@ object UploadScheduler {
     }
 
     /**
-     * Called from ComponentCallbacks2.onTrimMemory().
-     * - Critical trim (RUNNING_CRITICAL / COMPLETE) immediately clamps to 1 slot.
-     * - Running Low / Moderate steps down by 1 slot (not blindly forcing 4 -> 1 if heap is manageable).
+     * Legacy overload when caller doesn't supply RAM telemetry.
      */
     @Suppress("DEPRECATION")
     @Synchronized
     fun onMemoryTrim(level: Int, nowMs: Long = System.currentTimeMillis()) {
+        onMemoryTrim(
+            level = level,
+            availRamMb = -1L,
+            pssMb = -1L,
+            rssMb = -1L,
+            nativeHeapMb = -1L,
+            totalRamMb = -1L,
+            nowMs = nowMs
+        )
+    }
+
+    /**
+     * Memory-aware handler for ComponentCallbacks2.onTrimMemory().
+     * Distinguishes isolated Android trim callbacks on healthy RAM from genuine memory pressure:
+     * - If actual telemetry confirms healthy RAM (free >= 500 MB and PSS <= 260 MB, ratio < 0.25):
+     *   do NOT hard-clamp 4 -> 1; require repeated trim streak >= 2 and step down by at most 1.
+     * - If genuine critical pressure (free in 1..349 MB, PSS >= 400 MB, or PSS/total >= 0.30):
+     *   clamp immediately to 1 slot.
+     */
+    @Suppress("DEPRECATION")
+    @Synchronized
+    fun onMemoryTrim(
+        level: Int,
+        availRamMb: Long,
+        pssMb: Long,
+        rssMb: Long = -1L,
+        nativeHeapMb: Long = -1L,
+        totalRamMb: Long = -1L,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
         if (level < ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) return
+        trimCallbackCount++
         val prevEff = computeEffectiveConcurrencyLocked(nowMs)
-        val isCritical = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        val hasTelemetry = availRamMb > 0L || pssMb > 0L
+        val pssRatio = if (totalRamMb > 0L && pssMb > 0L) pssMb.toFloat() / totalRamMb.toFloat() else 0f
+        val genuineCriticalPressure = if (hasTelemetry) {
+            (availRamMb in 1L..349L) || pssMb >= 400L || pssRatio >= 0.30f
+        } else {
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        }
+        val healthyRam = hasTelemetry &&
+            (availRamMb >= 500L || availRamMb <= 0L) &&
+            (pssMb in 0L..260L || pssMb < 0L) &&
+            pssRatio < 0.25f
+
+        val memSummary = "level=$level avail=${availRamMb}MB pss=${pssMb}MB rss=${rssMb}MB native=${nativeHeapMb}MB total=${totalRamMb}MB"
+        if (healthyRam) {
+            trimStreakOnHealthyRam++
+            if (trimStreakOnHealthyRam < 2) {
+                // Isolated callback while RAM is healthy — keep active concurrency intact
+                publishStateLocked(nowMs)
+                return
+            }
+            // Repeated trim callbacks even with healthy RAM: step down gently by 1 (never 4 -> 1)
+            trimStreakOnHealthyRam = 0
+            memoryThrottleUntilMs = maxOf(memoryThrottleUntilMs, nowMs + MEMORY_COOLDOWN_MS / 2L)
+            healthyChunkStreak = 0
+            activeThrottleReason = UploadThrottleReason.LOW_MEMORY
+            adaptiveCap = (minOf(adaptiveCap, configuredMax) - 1).coerceIn(MIN_CONCURRENCY, configuredMax)
+            lastStepChangeMs = nowMs
+            val newEff = computeEffectiveConcurrencyLocked(nowMs)
+            if (newEff != prevEff) {
+                logTransition(prevEff, newEff, UploadThrottleReason.LOW_MEMORY.name, "repeated trim on healthy RAM ($memSummary)")
+            }
+            publishStateLocked(nowMs)
+            return
+        }
+
+        trimStreakOnHealthyRam = 0
         memoryThrottleUntilMs = maxOf(memoryThrottleUntilMs, nowMs + MEMORY_COOLDOWN_MS)
         healthyChunkStreak = 0
         activeThrottleReason = UploadThrottleReason.LOW_MEMORY
-        if (isCritical) {
+        if (genuineCriticalPressure) {
             memoryHardClampToOne = true
             adaptiveCap = MIN_CONCURRENCY
         } else {
@@ -411,7 +528,7 @@ object UploadScheduler {
         lastStepChangeMs = nowMs
         val newEff = computeEffectiveConcurrencyLocked(nowMs)
         if (newEff != prevEff) {
-            logTransition(prevEff, newEff, UploadThrottleReason.LOW_MEMORY.name, "onTrimMemory(level=$level, critical=$isCritical)")
+            logTransition(prevEff, newEff, UploadThrottleReason.LOW_MEMORY.name, "onTrimMemory($memSummary, critical=$genuineCriticalPressure)")
         }
         publishStateLocked(nowMs)
     }
@@ -431,6 +548,7 @@ object UploadScheduler {
         val networkSlow = hasEnoughLatencySamples &&
             transferStats.p95Ms > HIGH_LATENCY_THRESHOLD_MS &&
             transferStats.avgMs > HIGH_LATENCY_THRESHOLD_MS
+        val serverAckHealthy = serverStats.count >= 3 && serverStats.p95Ms <= SERVER_RESPONSE_WARN_MS
         val highErrorRate = outcomeWindow.size >= 5 &&
             (timeoutRate >= TIMEOUT_RATE_STEP_DOWN || retryRate >= RETRY_RATE_STEP_DOWN)
 
@@ -442,7 +560,7 @@ object UploadScheduler {
 
             val detectedReason = when {
                 isMemoryThrottledLocked(nowMs) -> UploadThrottleReason.LOW_MEMORY
-                serverSlow || isServerThrottledLocked(nowMs) -> UploadThrottleReason.SERVER_THROTTLING
+                serverSlow || (isServerThrottledLocked(nowMs) && !serverAckHealthy) -> UploadThrottleReason.SERVER_THROTTLING
                 storageSlow -> UploadThrottleReason.STORAGE_SLOW
                 highErrorRate -> UploadThrottleReason.NETWORK_ERRORS
                 else -> UploadThrottleReason.HIGH_LATENCY
@@ -597,6 +715,7 @@ object UploadScheduler {
         elevatedStreak = 0
         healthyChunkStreak = 0
         consecutiveErrors = 0
+        trimStreakOnHealthyRam = 0
         lastStepChangeMs = 0L
         networkThrottleUntilMs = 0L
         serverThrottleUntilMs = 0L
@@ -604,7 +723,10 @@ object UploadScheduler {
         memoryHardClampToOne = false
         activeThrottleReason = UploadThrottleReason.NONE
         serverThrottleCount = 0
+        sessionErrorCount = 0
+        trimCallbackCount = 0
         waitingCount = 0
+        queuedSinceByFile.clear()
         _state.value = UploadSchedulerState(
             configuredMaxConcurrency = configuredMax,
             effectiveMaxConcurrency = configuredMax
@@ -666,6 +788,8 @@ object UploadScheduler {
             timeoutRate = timeoutRate,
             retryRate = retryRate,
             serverThrottleEvents = serverThrottleCount,
+            sessionErrorEvents = sessionErrorCount,
+            trimCallbackEvents = trimCallbackCount,
             dominantBottleneck = activeThrottleReason.name,
             serverThrottleHoldActive = isServerThrottledLocked(nowMs)
         )

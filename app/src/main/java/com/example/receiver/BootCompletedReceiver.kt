@@ -39,6 +39,9 @@ class BootCompletedReceiver : BroadcastReceiver() {
             "Boot receiver triggered ($action) — scheduling idempotent recovery worker"
         )
         ServiceWatchdogWorker.schedule(context)
+        runCatching {
+            com.example.backup.ProfileBackupManager.cleanupInterruptedBackups(context)
+        }
         BootRecoveryWorker.enqueue(
             context = context,
             reason = action,

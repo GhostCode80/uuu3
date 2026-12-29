@@ -41,6 +41,7 @@ class OfflineCacheManager(private val context: Context) {
     }
 
     fun getCacheFile(driveId: String, remotePath: String): File {
+        cacheRoot.mkdirs()
         val safeName = PathUtils.nameOf(remotePath).replace(Regex("[^A-Za-z0-9._-]"), "_").take(48)
         val dir = File(cacheRoot, driveId).apply { mkdirs() }
         return File(dir, "${cacheKey(driveId, remotePath)}_$safeName")

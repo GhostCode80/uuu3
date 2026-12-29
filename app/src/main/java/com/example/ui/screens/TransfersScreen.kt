@@ -76,6 +76,20 @@ import com.example.ui.components.GlassBadge
 import com.example.ui.components.GlassIconSquircle
 import com.example.ui.components.GlowingProgressBar
 import com.example.ui.components.LiquidGlassCard
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.FindReplace
+import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.ButtonDefaults
+import com.example.protocol.ConflictActionPhase
+import com.example.protocol.ConflictTaskUiState
+import com.example.protocol.RemoteConflictInfo
+import com.example.protocol.RemoteConflictKind
 import com.example.ui.theme.AirAmber
 import com.example.ui.theme.AirTeal
 import com.example.ui.theme.LocalLiquidGlassPalette
@@ -92,6 +106,10 @@ fun TransfersScreen(
     syncState: SyncCompareState,
     onCancelTransfer: (String) -> Unit,
     onRetryTransfer: (TransferEntity) -> Unit,
+    onReplaceConflict: (TransferEntity) -> Unit = {},
+    onDeleteRemoteConflict: (TransferEntity) -> Unit = {},
+    onSkipAndVerifyConflict: (TransferEntity) -> Unit = {},
+    conflictUiStates: Map<String, ConflictTaskUiState> = emptyMap(),
     onClearFinished: () -> Unit,
     onClearHistory: () -> Unit = onClearFinished,
     onUpdateSyncSelection: (DriveEntity?, String, DriveEntity?, String) -> Unit,
@@ -102,6 +120,8 @@ fun TransfersScreen(
 ) {
     var filter by remember { mutableStateOf(TransferFilter.ALL) }
     var showSyncDialog by remember { mutableStateOf(false) }
+    var pendingReplaceConfirm by remember { mutableStateOf<Pair<TransferEntity, RemoteConflictInfo>?>(null) }
+    var pendingDeleteConfirm by remember { mutableStateOf<Pair<TransferEntity, RemoteConflictInfo>?>(null) }
 
     val dedupedTransfers = remember(transfers) { deduplicateTransfers(transfers) }
     val activeAndFailed = remember(dedupedTransfers) {
@@ -236,11 +256,16 @@ fun TransfersScreen(
                         }
                     } else {
                         items(filteredQueue, key = { it.id }) { transfer ->
+                            val uiState = conflictUiStates[transfer.id]
                             TransferRowCard(
                                 transfer = transfer,
                                 isStalledRecovering = transfer.id in stalledTransferIds,
+                                conflictUiState = uiState,
                                 onCancel = { onCancelTransfer(transfer.id) },
-                                onRetry = { onRetryTransfer(transfer) }
+                                onRetry = { onRetryTransfer(transfer) },
+                                onRequestReplace = { info -> pendingReplaceConfirm = transfer to info },
+                                onRequestDeleteRemote = { info -> pendingDeleteConfirm = transfer to info },
+                                onSkipAndVerify = { onSkipAndVerifyConflict(transfer) }
                             )
                         }
                     }
@@ -281,8 +306,12 @@ fun TransfersScreen(
                             TransferRowCard(
                                 transfer = transfer,
                                 isStalledRecovering = false,
+                                conflictUiState = conflictUiStates[transfer.id],
                                 onCancel = {},
-                                onRetry = { onRetryTransfer(transfer) }
+                                onRetry = { onRetryTransfer(transfer) },
+                                onRequestReplace = {},
+                                onRequestDeleteRemote = {},
+                                onSkipAndVerify = {}
                             )
                         }
                     }
@@ -304,22 +333,153 @@ fun TransfersScreen(
             onDismiss = { showSyncDialog = false }
         )
     }
+
+    pendingReplaceConfirm?.let { (transfer, info) ->
+        AlertDialog(
+            onDismissRequest = { pendingReplaceConfirm = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.FindReplace,
+                    contentDescription = null,
+                    tint = LocalLiquidGlassPalette.current.accentViolet
+                )
+            },
+            title = { Text("Replace Remote File?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = transfer.fileName,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Remote path: ${info.remotePath.ifBlank { transfer.targetPath }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = buildString {
+                            append("Local: ${formatBytes(info.localSize.coerceAtLeast(transfer.totalBytes))}")
+                            append("  •  ")
+                            append("Remote: ${if (info.remoteSize >= 0L) formatBytes(info.remoteSize) else "Unknown"}")
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = LocalLiquidGlassPalette.current.accentAmber
+                    )
+                    Text(
+                        text = "This deletes ONLY the remote file on TeraBox, verifies removal via /api/list, resets this upload task, and starts uploading again. Your local file stays safe.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingReplaceConfirm = null
+                        onReplaceConflict(transfer)
+                    },
+                    modifier = Modifier.testTag("confirm_replace_remote_button")
+                ) {
+                    Text("Replace File")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingReplaceConfirm = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    pendingDeleteConfirm?.let { (transfer, info) ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteConfirm = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.DeleteForever,
+                    contentDescription = null,
+                    tint = LocalLiquidGlassPalette.current.accentRose
+                )
+            },
+            title = { Text("Delete Remote File Only?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = transfer.fileName,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Remote path: ${info.remotePath.ifBlank { transfer.targetPath }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Only the remote TeraBox copy will be deleted and verified via /api/list. Your local file and upload task will remain intact so you can tap Retry anytime.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteConfirm = null
+                        onDeleteRemoteConflict(transfer)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_remote_button")
+                ) {
+                    Text("Delete Remote")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteConfirm = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TransferRowCard(
     transfer: TransferEntity,
     isStalledRecovering: Boolean = false,
+    conflictUiState: ConflictTaskUiState? = null,
     onCancel: () -> Unit,
-    onRetry: () -> Unit
+    onRetry: () -> Unit,
+    onRequestReplace: (RemoteConflictInfo) -> Unit,
+    onRequestDeleteRemote: (RemoteConflictInfo) -> Unit,
+    onSkipAndVerify: () -> Unit
 ) {
     val glass = LocalLiquidGlassPalette.current
     val status = transfer.statusEnum
-    val statusColor = when (status) {
-        TransferStatus.COMPLETED -> glass.accentEmerald
-        TransferStatus.RUNNING, TransferStatus.QUEUED -> glass.accentMagenta
-        TransferStatus.FAILED -> glass.accentRose
-        TransferStatus.CANCELLED -> glass.accentAmber
+    val conflictInfo = remember(transfer.errorMessage, transfer.targetPath, transfer.totalBytes, conflictUiState?.conflict) {
+        conflictUiState?.conflict ?: if (status == TransferStatus.FAILED || status == TransferStatus.CANCELLED) {
+            RemoteConflictInfo.parseFromErrorMessage(
+                errorMessage = transfer.errorMessage,
+                fallbackRemotePath = transfer.targetPath,
+                fallbackLocalSize = transfer.totalBytes
+            )
+        } else null
+    }
+    val isBusy = conflictUiState?.isBusy == true
+    val statusColor = when {
+        isBusy -> glass.accentCyan
+        conflictInfo != null && status == TransferStatus.FAILED -> when (conflictInfo.kind) {
+            RemoteConflictKind.INCOMPLETE -> glass.accentAmber
+            RemoteConflictKind.IDENTICAL -> glass.accentSky
+            RemoteConflictKind.DIFFERENT -> glass.accentRose
+            RemoteConflictKind.UNCERTAIN -> glass.accentAmber
+        }
+        status == TransferStatus.COMPLETED -> glass.accentEmerald
+        status == TransferStatus.RUNNING || status == TransferStatus.QUEUED -> glass.accentMagenta
+        status == TransferStatus.FAILED -> glass.accentRose
+        else -> glass.accentAmber
     }
     val typeIcon = when (transfer.typeEnum) {
         TransferType.UPLOAD -> Icons.Filled.ArrowUpward
@@ -330,14 +490,23 @@ private fun TransferRowCard(
     LiquidGlassCard(
         cornerRadius = 20.dp,
         accentGlow = statusColor,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("transfer_card_${transfer.id}")
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 GlassIconSquircle(
-                    icon = when (status) {
-                        TransferStatus.COMPLETED -> Icons.Filled.CheckCircle
-                        TransferStatus.FAILED -> Icons.Filled.ErrorOutline
+                    icon = when {
+                        isBusy -> Icons.Filled.Sync
+                        conflictInfo != null && status == TransferStatus.FAILED -> when (conflictInfo.kind) {
+                            RemoteConflictKind.INCOMPLETE -> Icons.Filled.WarningAmber
+                            RemoteConflictKind.IDENTICAL -> Icons.Filled.CloudDone
+                            RemoteConflictKind.DIFFERENT -> Icons.Filled.ErrorOutline
+                            RemoteConflictKind.UNCERTAIN -> Icons.Filled.HelpOutline
+                        }
+                        status == TransferStatus.COMPLETED -> Icons.Filled.CheckCircle
+                        status == TransferStatus.FAILED -> Icons.Filled.ErrorOutline
                         else -> typeIcon
                     },
                     accent = statusColor,
@@ -360,7 +529,14 @@ private fun TransferRowCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                GlassBadge(text = status.label.uppercase(), accent = statusColor)
+                GlassBadge(
+                    text = when {
+                        isBusy -> "WORKING"
+                        conflictInfo != null && status == TransferStatus.FAILED -> conflictInfo.kind.label.uppercase()
+                        else -> status.label.uppercase()
+                    },
+                    accent = statusColor
+                )
             }
 
             if (isStalledRecovering) {
@@ -398,23 +574,183 @@ private fun TransferRowCard(
                 )
                 Row {
                     if (status == TransferStatus.RUNNING || status == TransferStatus.QUEUED) {
-                        IconButton(onClick = onCancel) {
+                        IconButton(onClick = onCancel, enabled = !isBusy) {
                             Icon(Icons.Filled.Close, contentDescription = "Cancel transfer")
                         }
-                    } else if (status == TransferStatus.FAILED || status == TransferStatus.CANCELLED) {
-                        IconButton(onClick = onRetry) {
+                    } else if ((status == TransferStatus.FAILED || status == TransferStatus.CANCELLED) && conflictInfo == null && !isBusy) {
+                        IconButton(
+                            onClick = onRetry,
+                            modifier = Modifier.testTag("retry_transfer_${transfer.id}")
+                        ) {
                             Icon(Icons.Filled.Replay, contentDescription = "Retry transfer")
                         }
                     }
                 }
             }
 
-            if (transfer.errorMessage.isNotBlank() && status == TransferStatus.FAILED) {
+            if (conflictInfo != null && status == TransferStatus.FAILED) {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = statusColor.copy(alpha = if (glass.isDark) 0.14f else 0.10f),
+                    border = BorderStroke(1.dp, statusColor.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("conflict_banner_${transfer.id}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = conflictInfo.kind.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = statusColor
+                            )
+                            val sizeSummary = buildString {
+                                append("Local ${formatBytes(conflictInfo.localSize.coerceAtLeast(transfer.totalBytes))}")
+                                append(" • Remote ")
+                                append(if (conflictInfo.remoteSize >= 0L) formatBytes(conflictInfo.remoteSize) else "Unknown")
+                            }
+                            Text(
+                                text = sizeSummary,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = glass.textSecondary
+                            )
+                        }
+                        if (conflictInfo.reason.isNotBlank()) {
+                            Text(
+                                text = conflictInfo.reason,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = glass.textPrimary
+                            )
+                        }
+                    }
+                }
+            } else if (transfer.errorMessage.isNotBlank() && status == TransferStatus.FAILED) {
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    text = transfer.errorMessage,
+                    text = RemoteConflictInfo.stripMarker(transfer.errorMessage),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error
                 )
+            }
+
+            if (!conflictUiState?.feedbackMessage.isNullOrBlank() && !isBusy) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = conflictUiState?.feedbackMessage.orEmpty(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (conflictUiState?.feedbackIsError == true) glass.accentRose else glass.accentEmerald
+                )
+            }
+
+            if (status == TransferStatus.FAILED || status == TransferStatus.CANCELLED || isBusy) {
+                Spacer(Modifier.height(10.dp))
+                AnimatedContent(
+                    targetState = isBusy,
+                    label = "conflict_action_state"
+                ) { busy ->
+                    if (busy) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = glass.accentCyan.copy(alpha = if (glass.isDark) 0.16f else 0.12f),
+                            border = BorderStroke(1.dp, glass.accentCyan.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("conflict_loading_${transfer.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = glass.accentCyan
+                                )
+                                Text(
+                                    text = conflictUiState?.phase?.loadingLabel.orEmpty()
+                                        .ifBlank { ConflictActionPhase.RESOLVING.loadingLabel },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = glass.textPrimary,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    } else if (conflictInfo != null && status == TransferStatus.FAILED) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (conflictInfo.kind == RemoteConflictKind.IDENTICAL) {
+                                Button(
+                                    onClick = onSkipAndVerify,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("skip_verify_${transfer.id}"),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = glass.accentSky,
+                                        contentColor = Color.White
+                                    )
+                                ) {
+                                    Icon(Icons.Filled.CloudDone, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Skip & Verify")
+                                }
+                            }
+                            if (conflictInfo.canDeleteRemote) {
+                                Button(
+                                    onClick = { onRequestReplace(conflictInfo) },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("replace_file_${transfer.id}"),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = glass.accentCyan,
+                                        contentColor = if (glass.isDark) Color(0xFF071310) else Color.White
+                                    )
+                                ) {
+                                    Icon(Icons.Filled.FindReplace, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Replace File")
+                                }
+                                OutlinedButton(
+                                    onClick = { onRequestDeleteRemote(conflictInfo) },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("delete_remote_${transfer.id}"),
+                                    border = BorderStroke(1.dp, glass.accentRose.copy(alpha = 0.7f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = glass.accentRose)
+                                ) {
+                                    Icon(Icons.Filled.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Delete Remote")
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = onRetry,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("retry_conflict_${transfer.id}")
+                            ) {
+                                Icon(Icons.Filled.Replay, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Retry")
+                            }
+                        }
+                    }
+                }
             }
         }
     }

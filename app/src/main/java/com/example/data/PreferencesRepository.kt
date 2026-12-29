@@ -48,6 +48,7 @@ class PreferencesRepository(private val context: Context) {
         val MAX_UL_KBPS = intPreferencesKey("max_ul_kbps")
         val MAX_CONCURRENT_UPLOADS = intPreferencesKey("max_concurrent_uploads")
         val UPLOAD_BANDWIDTH_LIMIT_KBPS = intPreferencesKey("upload_bandwidth_limit_kbps")
+        val AUTO_REPLACE_INCOMPLETE_UPLOADS = booleanPreferencesKey("auto_replace_incomplete_uploads")
         val SAVE_CREDS_SECURELY = booleanPreferencesKey("save_creds_securely")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ANIMATIONS_ENABLED = booleanPreferencesKey("animations_enabled")
@@ -117,6 +118,25 @@ class PreferencesRepository(private val context: Context) {
         val IP_FILTER_PATH = stringPreferencesKey("ip_filter_path")
         val IP_FILTER_TRACKERS = booleanPreferencesKey("ip_filter_trackers")
         val BANNED_IPS_TEXT = stringPreferencesKey("banned_ips_text")
+        val AUTO_BACKUP_ENABLED = booleanPreferencesKey("auto_backup_enabled")
+        val AUTO_BACKUP_FREQUENCY = stringPreferencesKey("auto_backup_frequency")
+        val AUTO_BACKUP_MAX_RETAINED = intPreferencesKey("auto_backup_max_retained")
+        val AUTO_BACKUP_INCLUDE_DIAG = booleanPreferencesKey("auto_backup_include_diag")
+        val AUTO_BACKUP_ENCRYPT = booleanPreferencesKey("auto_backup_encrypt")
+        val AUTO_BACKUP_DEST_URI = stringPreferencesKey("auto_backup_dest_uri")
+        val AUTO_BACKUP_CLOUD_DRIVE_ID = stringPreferencesKey("auto_backup_cloud_drive_id")
+        val AUTO_BACKUP_CLOUD_FOLDER = stringPreferencesKey("auto_backup_cloud_folder")
+        val LAST_BACKUP_TS_MS = androidx.datastore.preferences.core.longPreferencesKey("last_backup_ts_ms")
+        val LAST_BACKUP_SIZE_BYTES = androidx.datastore.preferences.core.longPreferencesKey("last_backup_size_bytes")
+        val LAST_BACKUP_STATUS = stringPreferencesKey("last_backup_status")
+        val LAST_BACKUP_DEST_LABEL = stringPreferencesKey("last_backup_dest_label")
+        val LAST_SAF_BACKUP_TS_MS = androidx.datastore.preferences.core.longPreferencesKey("last_saf_backup_ts_ms")
+        val LAST_SAF_BACKUP_SIZE_BYTES = androidx.datastore.preferences.core.longPreferencesKey("last_saf_backup_size_bytes")
+        val LAST_SAF_BACKUP_STATUS = stringPreferencesKey("last_saf_backup_status")
+        val LAST_SAF_BACKUP_FILE_NAME = stringPreferencesKey("last_saf_backup_file_name")
+        val LAST_SAF_BACKUP_VERIFIED = booleanPreferencesKey("last_saf_backup_verified")
+        val NEXT_BACKUP_TS_MS = androidx.datastore.preferences.core.longPreferencesKey("next_backup_ts_ms")
+        val LAST_RESTORE_RESULT = stringPreferencesKey("last_restore_result")
     }
 
     val preferences: Flow<AppPreferences> = context.airMountPrefs.data.map { prefs ->
@@ -179,6 +199,7 @@ class PreferencesRepository(private val context: Context) {
             maxUploadKbps = prefs[Keys.MAX_UL_KBPS] ?: 0,
             maxConcurrentUploads = (prefs[Keys.MAX_CONCURRENT_UPLOADS] ?: 2).coerceIn(1, 4),
             uploadBandwidthLimitKbps = (prefs[Keys.UPLOAD_BANDWIDTH_LIMIT_KBPS] ?: 0).coerceAtLeast(0),
+            autoReplaceIncompleteUploads = prefs[Keys.AUTO_REPLACE_INCOMPLETE_UPLOADS] ?: true,
             saveCredentialsSecurely = prefs[Keys.SAVE_CREDS_SECURELY] ?: true,
             themeMode = prefs[Keys.THEME_MODE] ?: "DARK",
             animationsEnabled = prefs[Keys.ANIMATIONS_ENABLED] ?: true,
@@ -227,7 +248,26 @@ class PreferencesRepository(private val context: Context) {
             ipFilterEnabled = prefs[Keys.IP_FILTER_ENABLED] ?: false,
             ipFilterPath = prefs[Keys.IP_FILTER_PATH] ?: "",
             ipFilterApplyToTrackers = prefs[Keys.IP_FILTER_TRACKERS] ?: true,
-            bannedIpsText = prefs[Keys.BANNED_IPS_TEXT] ?: ""
+            bannedIpsText = prefs[Keys.BANNED_IPS_TEXT] ?: "",
+            autoBackupEnabled = prefs[Keys.AUTO_BACKUP_ENABLED] ?: true,
+            autoBackupFrequency = prefs[Keys.AUTO_BACKUP_FREQUENCY] ?: "EVERY_6_HOURS",
+            autoBackupMaxRetained = (prefs[Keys.AUTO_BACKUP_MAX_RETAINED] ?: 10).coerceIn(1, 30),
+            autoBackupIncludeDiagnostics = prefs[Keys.AUTO_BACKUP_INCLUDE_DIAG] ?: true,
+            autoBackupEncrypt = prefs[Keys.AUTO_BACKUP_ENCRYPT] ?: false,
+            autoBackupDestinationUri = prefs[Keys.AUTO_BACKUP_DEST_URI] ?: "",
+            autoBackupCloudDriveId = prefs[Keys.AUTO_BACKUP_CLOUD_DRIVE_ID] ?: "",
+            autoBackupCloudFolderPath = prefs[Keys.AUTO_BACKUP_CLOUD_FOLDER] ?: "/Backups/GaliiAirDriw",
+            lastBackupTimestampMs = prefs[Keys.LAST_BACKUP_TS_MS] ?: 0L,
+            lastBackupSizeBytes = prefs[Keys.LAST_BACKUP_SIZE_BYTES] ?: 0L,
+            lastBackupStatus = prefs[Keys.LAST_BACKUP_STATUS] ?: "",
+            lastBackupDestinationLabel = prefs[Keys.LAST_BACKUP_DEST_LABEL] ?: "",
+            lastSafBackupTimestampMs = prefs[Keys.LAST_SAF_BACKUP_TS_MS] ?: 0L,
+            lastSafBackupSizeBytes = prefs[Keys.LAST_SAF_BACKUP_SIZE_BYTES] ?: 0L,
+            lastSafBackupStatus = prefs[Keys.LAST_SAF_BACKUP_STATUS] ?: "",
+            lastSafBackupFileName = prefs[Keys.LAST_SAF_BACKUP_FILE_NAME] ?: "",
+            lastSafBackupVerified = prefs[Keys.LAST_SAF_BACKUP_VERIFIED] ?: false,
+            nextBackupTimestampMs = prefs[Keys.NEXT_BACKUP_TS_MS] ?: 0L,
+            lastRestoreResult = prefs[Keys.LAST_RESTORE_RESULT] ?: ""
         )
     }
 
@@ -391,6 +431,12 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setUploadBandwidthLimitKbps(kbps: Int) {
         context.airMountPrefs.edit {
             it[Keys.UPLOAD_BANDWIDTH_LIMIT_KBPS] = kbps.coerceAtLeast(0)
+        }
+    }
+
+    suspend fun setAutoReplaceIncompleteUploads(enabled: Boolean) {
+        context.airMountPrefs.edit {
+            it[Keys.AUTO_REPLACE_INCOMPLETE_UPLOADS] = enabled
         }
     }
 
@@ -594,6 +640,97 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.STALL_CHECK_INTERVAL_SEC] = checkIntervalSec.coerceIn(5, 300)
             it[Keys.STALL_PAUSE_DURATION_SEC] = pauseDurationSec.coerceIn(1, 60)
             it[Keys.STALL_GRACE_PERIOD_SEC] = gracePeriodSec.coerceIn(5, 600)
+        }
+    }
+
+    suspend fun saveAutoBackupSettings(
+        enabled: Boolean,
+        frequency: String,
+        maxRetained: Int,
+        includeDiagnostics: Boolean,
+        encrypt: Boolean,
+        destinationUri: String,
+        cloudDriveId: String? = null,
+        cloudFolderPath: String? = null
+    ) {
+        context.airMountPrefs.edit {
+            it[Keys.AUTO_BACKUP_ENABLED] = enabled
+            it[Keys.AUTO_BACKUP_FREQUENCY] = frequency
+            it[Keys.AUTO_BACKUP_MAX_RETAINED] = maxRetained.coerceIn(1, 30)
+            it[Keys.AUTO_BACKUP_INCLUDE_DIAG] = includeDiagnostics
+            it[Keys.AUTO_BACKUP_ENCRYPT] = encrypt
+            it[Keys.AUTO_BACKUP_DEST_URI] = destinationUri
+            if (cloudDriveId != null) {
+                it[Keys.AUTO_BACKUP_CLOUD_DRIVE_ID] = cloudDriveId
+            }
+            if (cloudFolderPath != null) {
+                it[Keys.AUTO_BACKUP_CLOUD_FOLDER] = cloudFolderPath.trim().ifBlank { "/Backups/GaliiAirDriw" }
+            }
+        }
+    }
+
+    suspend fun setLastBackupInfo(
+        timestampMs: Long,
+        sizeBytes: Long,
+        status: String,
+        destinationLabel: String = ""
+    ) {
+        context.airMountPrefs.edit {
+            it[Keys.LAST_BACKUP_TS_MS] = timestampMs
+            it[Keys.LAST_BACKUP_SIZE_BYTES] = sizeBytes
+            it[Keys.LAST_BACKUP_STATUS] = status
+            if (destinationLabel.isNotBlank()) {
+                it[Keys.LAST_BACKUP_DEST_LABEL] = destinationLabel
+            }
+        }
+    }
+
+    /**
+     * Records a failed backup status WITHOUT overwriting lastBackupTimestampMs or lastBackupSizeBytes
+     * so the last successful backup metadata remains accurate.
+     */
+    suspend fun recordBackupFailure(status: String) {
+        context.airMountPrefs.edit {
+            it[Keys.LAST_BACKUP_STATUS] = status
+        }
+    }
+
+    suspend fun setLastSafBackupInfo(
+        timestampMs: Long,
+        sizeBytes: Long,
+        fileName: String,
+        status: String,
+        verified: Boolean
+    ) {
+        context.airMountPrefs.edit {
+            it[Keys.LAST_SAF_BACKUP_TS_MS] = timestampMs
+            it[Keys.LAST_SAF_BACKUP_SIZE_BYTES] = sizeBytes
+            it[Keys.LAST_SAF_BACKUP_FILE_NAME] = fileName
+            it[Keys.LAST_SAF_BACKUP_STATUS] = status
+            it[Keys.LAST_SAF_BACKUP_VERIFIED] = verified
+        }
+    }
+
+    /**
+     * Records a SAF mirror failure WITHOUT overwriting lastSafBackupTimestampMs, size, or fileName
+     * so prior verified external backup metadata remains accurate.
+     */
+    suspend fun recordSafBackupFailure(status: String) {
+        context.airMountPrefs.edit {
+            it[Keys.LAST_SAF_BACKUP_STATUS] = status
+            it[Keys.LAST_SAF_BACKUP_VERIFIED] = false
+        }
+    }
+
+    suspend fun setNextBackupTimestampMs(timestampMs: Long) {
+        context.airMountPrefs.edit {
+            it[Keys.NEXT_BACKUP_TS_MS] = timestampMs
+        }
+    }
+
+    suspend fun setLastRestoreResult(status: String) {
+        context.airMountPrefs.edit {
+            it[Keys.LAST_RESTORE_RESULT] = status
         }
     }
 }

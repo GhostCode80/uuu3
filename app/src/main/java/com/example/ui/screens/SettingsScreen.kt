@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
@@ -138,6 +139,11 @@ enum class SettingsCategory(
         title = "Notifications",
         subtitle = "Download, upload, storage & recovery alerts",
         icon = Icons.Filled.Notifications
+    ),
+    BACKUP_RESTORE(
+        title = "Backup & Restore",
+        subtitle = "Export, restore, encryption & scheduled backups",
+        icon = Icons.Filled.Backup
     )
 }
 
@@ -214,6 +220,7 @@ fun SettingsScreen(
     uploadSchedulerState: UploadSchedulerState = UploadSchedulerState(),
     onMaxConcurrentUploadsChange: (Int) -> Unit = {},
     onUploadBandwidthLimitChange: (Int) -> Unit = {},
+    onAutoReplaceIncompleteChange: (Boolean) -> Unit = {},
     initialCategory: SettingsCategory? = null,
     onConsumeInitialCategory: () -> Unit = {},
     onOpenCloudDrives: () -> Unit = {},
@@ -390,6 +397,7 @@ fun SettingsScreen(
                             onMaxConcurrentUploadsChange = onMaxConcurrentUploadsChange,
                             onUploadBandwidthLimitChange = onUploadBandwidthLimitChange,
                             onUplinkGuardChange = onUplinkGuardChange,
+                            onAutoReplaceIncompleteChange = onAutoReplaceIncompleteChange,
                             onAutoUploadChange = onAutoUploadChange,
                             onRunAutoUploadNow = onRunAutoUploadNow,
                             onPickWatcherFolder = { watcherPicker.launch(null) },
@@ -426,6 +434,8 @@ fun SettingsScreen(
                             onNotificationPrefsChange = onNotificationPrefsChange,
                             onOpenNotifications = onOpenNotifications
                         )
+
+                        SettingsCategory.BACKUP_RESTORE -> backupRestoreContent(prefs = prefs)
                     }
                 }
             }
@@ -514,6 +524,12 @@ private fun SettingsHubView(
                 }
                 SettingsCategory.APPEARANCE -> prefs.themeMode.lowercase().replaceFirstChar { it.uppercase() }
                 SettingsCategory.NOTIFICATIONS -> "$enabledNotifs of 4 ON"
+                SettingsCategory.BACKUP_RESTORE -> if (prefs.autoBackupEnabled) {
+                    val f = com.example.backup.BackupFrequency.fromStored(prefs.autoBackupFrequency)
+                    "Auto ${f.intervalHours}h"
+                } else {
+                    "Manual"
+                }
             }
             val accent = when (cat) {
                 SettingsCategory.STORAGE -> glass.accentCyan
@@ -522,6 +538,7 @@ private fun SettingsHubView(
                 SettingsCategory.BACKGROUND_RECOVERY -> if (prefs.bootRecoveryNeedsUserTap) AirAmber else glass.accentCyan
                 SettingsCategory.APPEARANCE -> glass.accentViolet
                 SettingsCategory.NOTIFICATIONS -> glass.accentAmber
+                SettingsCategory.BACKUP_RESTORE -> AirTeal
             }
             item(key = "cat_${cat.name}") {
                 SettingsCategoryRow(
@@ -1112,6 +1129,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.cloudUploadContent(
     onMaxConcurrentUploadsChange: (Int) -> Unit,
     onUploadBandwidthLimitChange: (Int) -> Unit,
     onUplinkGuardChange: (Boolean) -> Unit,
+    onAutoReplaceIncompleteChange: (Boolean) -> Unit,
     onAutoUploadChange: (Boolean, String, String, Boolean) -> Unit,
     onRunAutoUploadNow: () -> Unit,
     onPickWatcherFolder: () -> Unit,
@@ -1222,6 +1240,14 @@ private fun androidx.compose.foundation.lazy.LazyListScope.cloudUploadContent(
                     checked = prefs.uplinkGuardEnabled,
                     topic = HelpTopic.UPLINK_GUARD,
                     onCheckedChange = onUplinkGuardChange
+                )
+                HorizontalDivider()
+                SettingSwitchRow(
+                    title = "Automatically replace incomplete remote uploads",
+                    subtitle = "Deletes confirmed smaller/incomplete files on TeraBox after verifying metadata via /api/list. Identical, larger, or uncertain files always ask first.",
+                    checked = prefs.autoReplaceIncompleteUploads,
+                    testTag = "auto_replace_incomplete_switch",
+                    onCheckedChange = onAutoReplaceIncompleteChange
                 )
             }
         }

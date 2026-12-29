@@ -195,13 +195,19 @@ object StallDetector {
         val lowSpeedSinceMs: Long,
         val gracePeriodMs: Long,
         val minSpeedThresholdBps: Long,
-        val lowSpeedDurationMs: Long
+        val lowSpeedDurationMs: Long,
+        val numPeers: Int = -1,
+        val numSeeds: Int = -1,
+        val consecutiveRestarts: Int = 0,
+        val lastRestartMs: Long = 0L
     )
 
     data class LowSpeedWatchdogOutput(
         val shouldRestart: Boolean,
         val updatedLowSpeedSinceMs: Long,
-        val reason: String
+        val reason: String,
+        val shouldReannounceOnly: Boolean = false,
+        val backoffCooldownMs: Long = 0L
     )
 
     /**
@@ -209,8 +215,9 @@ object StallDetector {
      * - Only monitors active DOWNLOADING torrents with metadata synced and progress < 100%.
      * - Enforces an initial grace period after start/resume (default 15s).
      * - Brief dips reset immediately when download speed recovers >= minSpeedThresholdBps.
-     * - Triggers a pause/cooldown/resume cycle only after staying continuously below threshold
-     *   for lowSpeedDurationMs (default 20s).
+     * - When peers or seeds are unavailable (0 peers or 0 seeds with 0 B/s), prefers tracker/DHT
+     *   re-announcement instead of disruptive pause/resume cycles.
+     * - Applies exponential backoff cooldown between consecutive restarts (capped at 5 minutes).
      */
     fun evaluateLowSpeedWatchdog(input: LowSpeedWatchdogInput): LowSpeedWatchdogOutput {
         if (!input.isDownloading || input.isComplete || !input.hasMetadata) {
@@ -236,18 +243,53 @@ object StallDetector {
         }
         val lowSince = if (input.lowSpeedSinceMs > 0L) input.lowSpeedSinceMs else input.nowMs
         val elapsedMs = (input.nowMs - lowSince).coerceAtLeast(0L)
-        return if (elapsedMs >= input.lowSpeedDurationMs) {
-            LowSpeedWatchdogOutput(
-                shouldRestart = true,
-                updatedLowSpeedSinceMs = 0L,
-                reason = "speed ${input.dlBps / 1024L} KB/s < ${input.minSpeedThresholdBps / 1024L} KB/s for ${elapsedMs / 1000L}s"
-            )
-        } else {
-            LowSpeedWatchdogOutput(
+        if (elapsedMs < input.lowSpeedDurationMs) {
+            return LowSpeedWatchdogOutput(
                 shouldRestart = false,
                 updatedLowSpeedSinceMs = lowSince,
                 reason = "low speed for ${elapsedMs / 1000L}s / ${input.lowSpeedDurationMs / 1000L}s"
             )
         }
+        // Exponential backoff cooldown when previous restarts already happened
+        if (input.consecutiveRestarts > 0 && input.lastRestartMs > 0L) {
+            val shift = (input.consecutiveRestarts - 1).coerceIn(0, 5)
+            val cooldownMs = (15_000L * (1L shl shift)).coerceAtMost(300_000L)
+            val sinceLastRestart = (input.nowMs - input.lastRestartMs).coerceAtLeast(0L)
+            if (sinceLastRestart < cooldownMs) {
+                return LowSpeedWatchdogOutput(
+                    shouldRestart = false,
+                    updatedLowSpeedSinceMs = lowSince,
+                    reason = "restart backoff cooldown (${sinceLastRestart / 1000L}s / ${cooldownMs / 1000L}s)",
+                    shouldReannounceOnly = false,
+                    backoffCooldownMs = cooldownMs
+                )
+            }
+        }
+        // Do NOT pause/resume a torrent that simply has no connected peers or no seeds available
+        if (input.numPeers == 0) {
+            return LowSpeedWatchdogOutput(
+                shouldRestart = false,
+                updatedLowSpeedSinceMs = input.nowMs,
+                reason = "no connected peers — reannouncing tracker/DHT instead of pause/resume",
+                shouldReannounceOnly = true
+            )
+        }
+        if (input.numSeeds == 0 && input.dlBps == 0L) {
+            return LowSpeedWatchdogOutput(
+                shouldRestart = false,
+                updatedLowSpeedSinceMs = input.nowMs,
+                reason = "no seeds available (peers=${input.numPeers}) — reannouncing tracker/DHT instead of pause/resume",
+                shouldReannounceOnly = true
+            )
+        }
+        val nextShift = input.consecutiveRestarts.coerceIn(0, 5)
+        val nextCooldownMs = (15_000L * (1L shl nextShift)).coerceAtMost(300_000L)
+        return LowSpeedWatchdogOutput(
+            shouldRestart = true,
+            updatedLowSpeedSinceMs = 0L,
+            reason = "speed ${input.dlBps / 1024L} KB/s < ${input.minSpeedThresholdBps / 1024L} KB/s for ${elapsedMs / 1000L}s",
+            shouldReannounceOnly = false,
+            backoffCooldownMs = nextCooldownMs
+        )
     }
 }

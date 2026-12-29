@@ -17,6 +17,7 @@ import com.example.workers.ServiceWatchdogWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class AirMountApp : Application() {
@@ -81,6 +82,17 @@ class AirMountApp : Application() {
                 EventCategory.SYSTEM,
                 "App started: ${deviceProfile.summaryLine()} | ABI=$primaryAbi | freeRAM=${freeRamMb}MB freeDisk=${freeDiskGb}GB"
             )
+            com.example.backup.ProfileBackupManager.cleanupInterruptedBackups(this@AirMountApp)
+            runCatching {
+                val prefs = preferencesRepository.preferences.first()
+                val freq = com.example.backup.BackupFrequency.fromStored(prefs.autoBackupFrequency)
+                com.example.backup.BackupWorker.ensureScheduled(this@AirMountApp, prefs.autoBackupEnabled, freq)
+                if (prefs.autoBackupEnabled && prefs.nextBackupTimestampMs <= 0L) {
+                    preferencesRepository.setNextBackupTimestampMs(
+                        com.example.backup.BackupWorker.computeNextEstimateMs(System.currentTimeMillis(), freq)
+                    )
+                }
+            }
             AirMountDatabase.seedDefaultDriveIfEmpty(this@AirMountApp, database)
         }
     }
@@ -91,6 +103,21 @@ class AirMountApp : Application() {
         if (level != TRIM_MEMORY_UI_HIDDEN) {
             SystemTelemetryMonitor.logTrimMemory(this, level)
         }
+        val liveMem = runCatching {
+            val live = DeviceProfile.readLiveStats(this)
+            val pssBytes = SystemTelemetryMonitor.readProcessPssBytes()
+            val pssMb = if (pssBytes > 0L) pssBytes / (1024L * 1024L) else -1L
+            val availMb = live.availRamBytes / (1024L * 1024L)
+            val totalMb = live.totalRamBytes / (1024L * 1024L)
+            val nativeMb = android.os.Debug.getNativeHeapAllocatedSize() / (1024L * 1024L)
+            Triple(availMb, pssMb, Pair(totalMb, nativeMb))
+        }.getOrNull()
+        val availMb = liveMem?.first ?: -1L
+        val pssMb = liveMem?.second ?: -1L
+        val totalMb = liveMem?.third?.first ?: -1L
+        val nativeMb = liveMem?.third?.second ?: -1L
+        val genuinePressure = availMb in 1L..349L || pssMb >= 400L
+
         // TRIM_MEMORY_UI_HIDDEN (20) is normal when pressing Home or switching apps — not a low-RAM error!
         when (level) {
             TRIM_MEMORY_RUNNING_CRITICAL, TRIM_MEMORY_COMPLETE -> {
@@ -98,8 +125,18 @@ class AirMountApp : Application() {
                 runCatching { uiCacheTrimCallback?.invoke() }
                 com.example.protocol.TeraBoxCloudProvider.clearDisposableCaches()
                 com.example.protocol.TeraBoxCloudProvider.evictIdleConnections()
-                com.example.workers.UploadScheduler.onMemoryTrim(level)
-                AppEventLogger.logMemoryThrottled(EventLevel.ERROR, "System critical memory trim (level=$level)")
+                com.example.workers.UploadScheduler.onMemoryTrim(
+                    level = level,
+                    availRamMb = availMb,
+                    pssMb = pssMb,
+                    nativeHeapMb = nativeMb,
+                    totalRamMb = totalMb
+                )
+                val logLevel = if (genuinePressure) EventLevel.ERROR else EventLevel.WARN
+                AppEventLogger.logMemoryThrottled(
+                    logLevel,
+                    "System memory trim (level=$level, avail=${availMb}MB, pss=${pssMb}MB, native=${nativeMb}MB, pressure=$genuinePressure)"
+                )
                 if (lruCacheInitialized) {
                     appScope.launch { runCatching { lruStreamingCache.clear() } }
                 }
@@ -108,8 +145,18 @@ class AirMountApp : Application() {
                 runCatching { uiCacheTrimCallback?.invoke() }
                 com.example.protocol.TeraBoxCloudProvider.clearDisposableCaches()
                 com.example.protocol.TeraBoxCloudProvider.evictIdleConnections()
-                com.example.workers.UploadScheduler.onMemoryTrim(level)
-                AppEventLogger.logMemoryThrottled(EventLevel.WARN, "System low memory trim (level=$level)")
+                com.example.workers.UploadScheduler.onMemoryTrim(
+                    level = level,
+                    availRamMb = availMb,
+                    pssMb = pssMb,
+                    nativeHeapMb = nativeMb,
+                    totalRamMb = totalMb
+                )
+                val logLevel = if (genuinePressure) EventLevel.WARN else EventLevel.INFO
+                AppEventLogger.logMemoryThrottled(
+                    logLevel,
+                    "System low memory trim (level=$level, avail=${availMb}MB, pss=${pssMb}MB, native=${nativeMb}MB)"
+                )
                 if (lruCacheInitialized) {
                     appScope.launch { runCatching { lruStreamingCache.evictIfOverLimit(32L * 1024L * 1024L) } }
                 }

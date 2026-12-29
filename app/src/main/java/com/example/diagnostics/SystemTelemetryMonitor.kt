@@ -276,8 +276,22 @@ object SystemTelemetryMonitor {
             5 -> "TRIM_MEMORY_RUNNING_MODERATE (5)"
             else -> "TRIM_MEMORY (level=$level)"
         }
-        val bLvl = if (level >= 10) BlackBoxLevel.ERROR else BlackBoxLevel.WARN
-        logSnapshot(context, "Memory trim callback: $label", bLvl, trimLevel = level)
+        val live = runCatching { DeviceProfile.readLiveStats(context) }.getOrNull()
+        val availMb = live?.let { it.availRamBytes / (1024L * 1024L) } ?: -1L
+        val pssBytes = readProcessPssBytes()
+        val pssMb = if (pssBytes > 0L) pssBytes / (1024L * 1024L) else -1L
+        val genuinePressure = (availMb in 1L..349L) || pssMb >= 400L
+        val bLvl = when {
+            genuinePressure -> BlackBoxLevel.ERROR
+            level >= 10 -> BlackBoxLevel.WARN
+            else -> BlackBoxLevel.INFO
+        }
+        logSnapshot(
+            context,
+            "Memory trim callback: $label (avail=${availMb}MB pss=${pssMb}MB pressure=$genuinePressure)",
+            bLvl,
+            trimLevel = level
+        )
     }
 
     fun readProcessPssBytes(): Long {

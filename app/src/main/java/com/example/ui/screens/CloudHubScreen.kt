@@ -37,6 +37,7 @@ import com.example.data.DriveEntity
 import com.example.data.DriveProtocol
 import com.example.data.TransferEntity
 import com.example.ui.components.GlassIconSquircle
+import com.example.protocol.ConflictTaskUiState
 import com.example.ui.theme.AirAmber
 import com.example.ui.theme.LocalLiquidGlassPalette
 import com.example.ui.viewmodel.SyncCompareState
@@ -63,6 +64,10 @@ fun CloudHubScreen(
     cacheBytes: Long,
     onCancelTransfer: (String) -> Unit,
     onRetryTransfer: (TransferEntity) -> Unit,
+    onReplaceConflict: (TransferEntity) -> Unit = {},
+    onDeleteRemoteConflict: (TransferEntity) -> Unit = {},
+    onSkipAndVerifyConflict: (TransferEntity) -> Unit = {},
+    conflictUiStates: Map<String, ConflictTaskUiState> = emptyMap(),
     onClearFinished: () -> Unit,
     onClearHistory: () -> Unit,
     onUpdateSyncSelection: (DriveEntity?, String, DriveEntity?, String) -> Unit,
@@ -207,6 +212,10 @@ fun CloudHubScreen(
                     syncState = syncState,
                     onCancelTransfer = onCancelTransfer,
                     onRetryTransfer = onRetryTransfer,
+                    onReplaceConflict = onReplaceConflict,
+                    onDeleteRemoteConflict = onDeleteRemoteConflict,
+                    onSkipAndVerifyConflict = onSkipAndVerifyConflict,
+                    conflictUiStates = conflictUiStates,
                     onClearFinished = onClearFinished,
                     onClearHistory = onClearHistory,
                     onUpdateSyncSelection = onUpdateSyncSelection,

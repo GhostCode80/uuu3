@@ -41,6 +41,7 @@ class LruStreamingCache(context: Context) {
         } else {
             val fetched = provider.readRange(remotePath, chunkIdx * chunkSizeBytes, chunkSizeBytes)
             if (fetched.isNotEmpty()) {
+                file.parentFile?.mkdirs()
                 file.writeBytes(fetched)
                 evictIfOverLimit(maxCacheBytes)
             }

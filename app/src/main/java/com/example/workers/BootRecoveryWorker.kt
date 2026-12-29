@@ -20,9 +20,13 @@ import com.example.diagnostics.EventCategory
 import com.example.protocol.PathUtils
 import com.example.torrent.BootRecoveryDecision
 import com.example.torrent.BootRecoveryPolicy
+import com.example.torrent.CompletionClaimResult
 import com.example.torrent.SandboxStoragePolicy
 import com.example.torrent.TorrentCloudService
+import com.example.torrent.TorrentCompletionGuard
+import com.example.torrent.TorrentCompletionStatus
 import com.example.torrent.TorrentEngineProfile
+import com.example.torrent.UploadCompletionDeduplicator
 import kotlinx.coroutines.flow.first
 import java.io.File
 
@@ -51,6 +55,15 @@ class BootRecoveryWorker(
 
         return try {
             val prefs = app.preferencesRepository.preferences.first()
+            // Always clean interrupted backup artifacts & keep scheduled auto-backup aligned with user prefs on boot
+            runCatching {
+                com.example.backup.ProfileBackupManager.cleanupInterruptedBackups(app)
+                com.example.backup.BackupWorker.ensureScheduled(
+                    context = app,
+                    enabled = prefs.autoBackupEnabled,
+                    frequency = com.example.backup.BackupFrequency.fromStored(prefs.autoBackupFrequency)
+                )
+            }
             if (!prefs.autoResumeAfterReboot) {
                 app.preferencesRepository.setBootRecoveryState(
                     status = "Auto-resume disabled — waiting for manual start",
@@ -90,6 +103,8 @@ class BootRecoveryWorker(
                     db.torrentTaskLedgerDao().getUploadedIndices(hash).toSet()
                 } else emptySet()
 
+                var torrentHasStrandedPartial = false
+
                 for (f in files) {
                     if (f.isEffectivePadding || f.priorityEnum == TorrentFilePriority.SKIP) continue
                     // Reconcile ledger -> DB so completed files are never re-downloaded
@@ -103,49 +118,135 @@ class BootRecoveryWorker(
                         continue
                     }
 
-                    // Re-enqueue eligible pending cloud uploads (UploadScheduler uses ExistingWorkPolicy.KEEP)
-                    if (t.downloadToCloud && !f.cloudUploaded && !f.quarantined && !f.remoteConflict && hash.length == 40) {
-                        val isReadyToUpload = f.stageEnum in setOf(
+                    val localFile = if (t.saveDir.isNotBlank()) {
+                        File(t.saveDir, PathUtils.sanitizeRelativePath(f.relativePath.ifBlank { f.fileName }))
+                    } else null
+                    val diskExists = localFile != null && localFile.exists() && localFile.isFile
+                    val actualDiskBytes = if (diskExists) localFile!!.length() else -1L
+                    val physicallyComplete = TorrentCompletionGuard.isFilePhysicallyComplete(
+                        actualDiskBytes = actualDiskBytes,
+                        expectedBytes = f.sizeBytes,
+                        diskExists = diskExists
+                    )
+
+                    // Re-enqueue eligible pending cloud uploads ONLY when physically complete on disk.
+                    // Never upload partial files after reboot, and guarantee a TransferEntity exists!
+                    if (t.downloadToCloud && !f.cloudUploaded && !f.isUploadVerifiedOrLater &&
+                        !f.quarantined && !f.remoteConflict && hash.length == 40
+                    ) {
+                        val isReadyStage = f.stageEnum in setOf(
                             FileLifecycleStage.DOWNLOAD_COMPLETE,
                             FileLifecycleStage.UPLOAD_QUEUED,
                             FileLifecycleStage.UPLOADING,
                             FileLifecycleStage.REMOTE_VERIFICATION
                         ) || (f.sizeBytes > 0L && f.downloadedBytes >= f.sizeBytes)
 
-                        if (isReadyToUpload) {
+                        if (isReadyStage && physicallyComplete && localFile != null) {
                             val drive = allDrives[t.targetDriveId]
-                            val localFile = if (t.saveDir.isNotBlank()) {
-                                File(t.saveDir, PathUtils.sanitizeRelativePath(f.relativePath.ifBlank { f.fileName }))
-                            } else null
-                            if (drive != null && drive.isMounted && !drive.readOnly && localFile != null && localFile.exists()) {
+                            if (drive != null && drive.isMounted && !drive.readOnly) {
                                 val remotePath = f.remotePath.ifBlank {
                                     PathUtils.join(
                                         ReconcileWorker.buildTorrentRootRemotePath(t),
                                         ReconcileWorker.normalizeRelativeForTorrent(t, f)
                                     )
                                 }
-                                val transferId = "tor_tx_${hash}_${f.fileIndex}"
-                                runCatching {
-                                    UploadScheduler.onFileReadyForUpload(
-                                        context = applicationContext,
-                                        infoHash = hash,
-                                        fileIndex = f.fileIndex,
-                                        torrentId = t.id,
-                                        transferId = transferId,
-                                        driveId = drive.id,
-                                        remotePath = remotePath,
-                                        localPath = localFile.absolutePath,
-                                        requiresWifi = prefs.wifiOnlyRemote
-                                    )
-                                    recoveredUploadCount++
+                                // Guarantee deterministic TransferEntity exists even if app died before upsert!
+                                val claim = UploadCompletionDeduplicator.claimCompletionAndQueueAtomically(
+                                    db = db,
+                                    torrent = t,
+                                    fileRowId = f.id,
+                                    localFilePath = localFile.absolutePath,
+                                    actualDiskBytes = actualDiskBytes,
+                                    targetDriveId = drive.id,
+                                    targetDriveLabel = "${drive.normalizedLetter} ${drive.name}",
+                                    remotePath = remotePath,
+                                    shouldQueueUpload = true
+                                )
+                                val transferId = when (claim) {
+                                    is CompletionClaimResult.ClaimedForUpload -> claim.transferId
+                                    is CompletionClaimResult.AlreadyProcessed -> {
+                                        val detId = UploadCompletionDeduplicator.deterministicTransferId(hash, f.fileIndex)
+                                        val existingTx = db.transferDao().getById(detId)
+                                        if (existingTx != null && existingTx.status != com.example.data.TransferStatus.COMPLETED.name) {
+                                            detId
+                                        } else if (f.stageEnum in setOf(
+                                                FileLifecycleStage.UPLOAD_QUEUED,
+                                                FileLifecycleStage.UPLOADING,
+                                                FileLifecycleStage.REMOTE_VERIFICATION
+                                            )
+                                        ) {
+                                            // Repair orphaned UPLOAD_QUEUED/UPLOADING row missing its TransferEntity after crash
+                                            db.transferDao().upsert(
+                                                com.example.data.TransferEntity(
+                                                    id = detId,
+                                                    fileName = f.fileName,
+                                                    type = com.example.data.TransferType.UPLOAD.name,
+                                                    status = com.example.data.TransferStatus.QUEUED.name,
+                                                    sourceDriveId = "torrent_sandbox",
+                                                    sourceDriveLabel = "Torrent Sandbox",
+                                                    sourcePath = localFile.absolutePath,
+                                                    targetDriveId = drive.id,
+                                                    targetDriveLabel = "${drive.normalizedLetter} ${drive.name}",
+                                                    targetPath = remotePath,
+                                                    totalBytes = actualDiskBytes.coerceAtLeast(f.sizeBytes)
+                                                )
+                                            )
+                                            detId
+                                        } else null
+                                    }
+                                    else -> null
+                                }
+                                if (transferId != null) {
+                                    runCatching {
+                                        UploadScheduler.onFileReadyForUpload(
+                                            context = applicationContext,
+                                            infoHash = hash,
+                                            fileIndex = f.fileIndex,
+                                            torrentId = t.id,
+                                            transferId = transferId,
+                                            driveId = drive.id,
+                                            remotePath = remotePath,
+                                            localPath = localFile.absolutePath,
+                                            requiresWifi = prefs.wifiOnlyRemote
+                                        )
+                                        recoveredUploadCount++
+                                    }
                                 }
                             }
+                        } else if (isReadyStage && !physicallyComplete &&
+                            TorrentCompletionGuard.isStrandedPartial(f, diskExists, actualDiskBytes, t.downloadToCloud)
+                        ) {
+                            // Never upload incomplete file after reboot; restore to DOWNLOADING without deleting partial data!
+                            torrentHasStrandedPartial = true
+                            val prevStage = f.stageEnum
+                            db.torrentFileDao().updateStage(f.id, FileLifecycleStage.DOWNLOADING.name)
+                            if (diskExists && actualDiskBytes in 0L until f.sizeBytes) {
+                                db.torrentFileDao().updateProgress(f.id, actualDiskBytes)
+                            }
+                            AppEventLogger.warn(
+                                EventCategory.FILE_COMPLETION,
+                                "[FILE_RECONCILIATION] boot hash=$hash torrent=${t.name} file=#${f.fileIndex}(${f.fileName}) " +
+                                    "disk=$actualDiskBytes/${f.sizeBytes}B stage=${prevStage.name}->DOWNLOADING (blocked partial upload)"
+                            )
+                        }
+                    } else if (!t.downloadToCloud &&
+                        TorrentCompletionGuard.isStrandedPartial(f, diskExists, actualDiskBytes, downloadToCloud = false) &&
+                        t.stateEnum == TorrentState.COMPLETED
+                    ) {
+                        torrentHasStrandedPartial = true
+                        db.torrentFileDao().updateStage(f.id, FileLifecycleStage.DOWNLOADING.name)
+                        if (diskExists && actualDiskBytes in 0L until f.sizeBytes) {
+                            db.torrentFileDao().updateProgress(f.id, actualDiskBytes)
                         }
                     }
                 }
 
+                if (torrentHasStrandedPartial && t.stateEnum !in listOf(TorrentState.PAUSED, TorrentState.ERROR)) {
+                    db.torrentDao().updateState(t.id, TorrentState.DOWNLOADING.name, "")
+                }
+
                 // Track eligible incomplete torrents, skipping handles already active in memory
-                val isEligibleState = t.stateEnum !in listOf(TorrentState.COMPLETED, TorrentState.PAUSED)
+                val isEligibleState = torrentHasStrandedPartial || t.stateEnum !in listOf(TorrentState.COMPLETED, TorrentState.PAUSED)
                 val alreadyActiveHandle = hash.length == 40 && TorrentCloudService.isHandleActive(hash)
                 if (isEligibleState && !alreadyActiveHandle) {
                     eligibleTorrentsToResume.add(t.id)

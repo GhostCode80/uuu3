@@ -20,6 +20,9 @@ interface DriveDao {
     @Query("SELECT * FROM drives WHERE isMounted = 1 ORDER BY driveLetter ASC")
     suspend fun getMountedSync(): List<DriveEntity>
 
+    @Query("SELECT * FROM drives ORDER BY createdAtMs ASC")
+    suspend fun getAllSync(): List<DriveEntity>
+
     @Query("SELECT * FROM drives WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): DriveEntity?
 
@@ -49,6 +52,9 @@ interface DriveDao {
 interface TransferDao {
     @Query("SELECT * FROM transfers ORDER BY createdAtMs DESC LIMIT 200")
     fun observeAll(): Flow<List<TransferEntity>>
+
+    @Query("SELECT * FROM transfers ORDER BY createdAtMs ASC")
+    suspend fun getAllSync(): List<TransferEntity>
 
     @Query("SELECT * FROM transfers WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): TransferEntity?
@@ -503,6 +509,9 @@ interface UploadCheckpointDao {
     @Query("SELECT * FROM upload_checkpoints WHERE fileRowId = :fileRowId LIMIT 1")
     suspend fun getById(fileRowId: String): UploadCheckpointEntity?
 
+    @Query("SELECT * FROM upload_checkpoints")
+    suspend fun getAllSync(): List<UploadCheckpointEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(checkpoint: UploadCheckpointEntity)
 
@@ -523,6 +532,9 @@ interface TorrentTaskLedgerDao {
 
     @Query("SELECT * FROM torrent_task_ledger WHERE infoHash = :infoHash ORDER BY fileIndex ASC")
     suspend fun getForHashSync(infoHash: String): List<TorrentTaskLedgerEntity>
+
+    @Query("SELECT * FROM torrent_task_ledger ORDER BY infoHash ASC, fileIndex ASC")
+    suspend fun getAllSync(): List<TorrentTaskLedgerEntity>
 
     @Query("SELECT * FROM torrent_task_ledger WHERE infoHash = :infoHash AND fileIndex = :fileIndex LIMIT 1")
     suspend fun getByHashAndIndex(infoHash: String, fileIndex: Int): TorrentTaskLedgerEntity?

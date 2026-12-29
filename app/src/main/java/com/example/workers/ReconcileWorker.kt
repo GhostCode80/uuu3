@@ -26,7 +26,11 @@ import com.example.diagnostics.EventCategory
 import com.example.protocol.DriveClientFactory
 import com.example.protocol.PathUtils
 import com.example.protocol.TeraBoxCloudProvider
+import com.example.torrent.CompletionClaimResult
 import com.example.torrent.TorrentCloudService
+import com.example.torrent.TorrentCompletionGuard
+import com.example.torrent.TorrentCompletionStatus
+import com.example.torrent.UploadCompletionDeduplicator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -73,6 +77,7 @@ class ReconcileWorker(
         var enqueuedUploads = 0
         var verifiedRemote = 0
         var cleanedLocal = 0
+        var restoredPartial = 0
 
         try {
             val prefs = app.preferencesRepository.preferences.first()
@@ -106,9 +111,21 @@ class ReconcileWorker(
 
                 val hash = torrent.infoHash.lowercase()
                 val unfinishedIndices = files
-                    .filter { !it.isDownloadDoneOrLater && !it.quarantined && !it.isEffectivePadding && it.priorityEnum != TorrentFilePriority.SKIP }
+                    .filter { f ->
+                        if (f.cloudUploaded || f.isUploadVerifiedOrLater || f.quarantined || f.isEffectivePadding || f.priorityEnum == TorrentFilePriority.SKIP) {
+                            false
+                        } else {
+                            val localCheck = if (torrent.saveDir.isNotBlank()) {
+                                File(torrent.saveDir, PathUtils.sanitizeRelativePath(f.relativePath.ifBlank { f.fileName }))
+                            } else null
+                            val exists = localCheck != null && localCheck.exists() && localCheck.isFile
+                            val len = if (exists) localCheck!!.length() else -1L
+                            !TorrentCompletionGuard.isFilePhysicallyComplete(len, f.sizeBytes, exists) || !f.stageEnum.isDownloadDoneOrLater
+                        }
+                    }
                     .map { it.fileIndex }
                     .toSet()
+                var torrentHasStrandedPartial = false
 
                 for (f in files) {
                     if (f.isEffectivePadding || f.priorityEnum == TorrentFilePriority.SKIP) continue
@@ -164,45 +181,109 @@ class ReconcileWorker(
                         continue
                     }
 
-                    // (b) Local disk file already complete -> promote DISCOVERED/DOWNLOADING to DOWNLOAD_COMPLETE & enqueue upload
+                    // (b) Local disk file already complete -> atomically claim DOWNLOAD_COMPLETE/UPLOAD_QUEUED & enqueue once
+                    val actualLocalBytes = if (localExists && localFile != null) localFile.length() else -1L
                     if (localSizeMatch && localFile != null && !f.isUploadVerifiedOrLater && !f.quarantined && !f.remoteConflict) {
                         val stage = f.stageEnum
                         if (stage == FileLifecycleStage.DISCOVERED || stage == FileLifecycleStage.DOWNLOADING) {
-                            db.torrentFileDao().updateProgress(f.id, f.sizeBytes)
-                            db.torrentFileDao().updateStage(f.id, FileLifecycleStage.DOWNLOAD_COMPLETE.name)
-                            if (hash.length == 40) {
-                                TorrentCloudService.setFilePriorityIgnore(hash, f.fileIndex)
-                            }
                             promotedLocal++
                             BlackBoxLogger.logFileOp("RECONCILE_LOCAL_PROMOTE", localFile.absolutePath, "size=${f.sizeBytes}B")
                         }
                         if (torrent.downloadToCloud && drive != null && drive.isMounted && !drive.readOnly && hash.length == 40) {
                             val remotePath = PathUtils.join(torrentRootRemote, normalizeRelativeForTorrent(torrent, f))
-                            val transferId = ensureQueuedTransfer(db, torrent, drive.id, drive.name, f, localFile, remotePath)
-                            db.torrentFileDao().updateStage(f.id, FileLifecycleStage.UPLOAD_QUEUED.name)
-                            UploadScheduler.onFileReadyForUpload(
-                                context = applicationContext,
-                                infoHash = hash,
-                                fileIndex = f.fileIndex,
-                                torrentId = torrent.id,
-                                transferId = transferId,
-                                driveId = drive.id,
+                            val claim = UploadCompletionDeduplicator.claimCompletionAndQueueAtomically(
+                                db = db,
+                                torrent = torrent,
+                                fileRowId = f.id,
+                                localFilePath = localFile.absolutePath,
+                                actualDiskBytes = actualLocalBytes,
+                                targetDriveId = drive.id,
+                                targetDriveLabel = "${drive.normalizedLetter} ${drive.name}",
                                 remotePath = remotePath,
-                                localPath = localFile.absolutePath,
-                                requiresWifi = prefs.wifiOnlyRemote
+                                shouldQueueUpload = true
                             )
-                            enqueuedUploads++
+                            when (claim) {
+                                is CompletionClaimResult.ClaimedForUpload -> {
+                                    TorrentCloudService.setFilePriorityIgnore(hash, f.fileIndex)
+                                    UploadScheduler.onFileReadyForUpload(
+                                        context = applicationContext,
+                                        infoHash = hash,
+                                        fileIndex = f.fileIndex,
+                                        torrentId = torrent.id,
+                                        transferId = claim.transferId,
+                                        driveId = drive.id,
+                                        remotePath = remotePath,
+                                        localPath = localFile.absolutePath,
+                                        requiresWifi = prefs.wifiOnlyRemote
+                                    )
+                                    enqueuedUploads++
+                                    AppEventLogger.info(
+                                        EventCategory.UPLOAD_SCHEDULER,
+                                        "[UPLOAD_DEDUP] reconcile hash=$hash file=#${f.fileIndex}(${f.fileName}) stage=${claim.previousStage.name}->${claim.newStage.name} tx=${claim.transferId} created=${claim.transferCreated}"
+                                    )
+                                }
+                                is CompletionClaimResult.AlreadyProcessed -> {
+                                    AppEventLogger.info(
+                                        EventCategory.FILE_COMPLETION,
+                                        "[UPLOAD_DEDUP] reconcile hash=$hash file=#${f.fileIndex}(${f.fileName}) skipped=true stage=${claim.stage.name} reason=${claim.reason}"
+                                    )
+                                }
+                                else -> Unit
+                            }
+                        } else if (!torrent.downloadToCloud && stage != FileLifecycleStage.COMPLETED) {
+                            db.torrentFileDao().updateProgress(f.id, f.sizeBytes)
+                            db.torrentFileDao().updateStage(f.id, FileLifecycleStage.COMPLETED.name)
+                            if (hash.length == 40) TorrentCloudService.setFilePriorityIgnore(hash, f.fileIndex)
                         }
+                        continue
+                    }
+
+                    // (d) Stranded partial file detection (never delete/truncate partial files; never upload incomplete)
+                    if (TorrentCompletionGuard.isStrandedPartial(f, localExists, actualLocalBytes, torrent.downloadToCloud) &&
+                        (torrent.stateEnum == TorrentState.COMPLETED ||
+                            torrent.stateEnum == TorrentState.UPLOADING ||
+                            f.stageEnum in setOf(FileLifecycleStage.DOWNLOAD_COMPLETE, FileLifecycleStage.UPLOAD_QUEUED))
+                    ) {
+                        torrentHasStrandedPartial = true
+                        val prevStage = f.stageEnum
+                        if (prevStage in setOf(FileLifecycleStage.DOWNLOAD_COMPLETE, FileLifecycleStage.UPLOAD_QUEUED)) {
+                            db.torrentFileDao().updateStage(f.id, FileLifecycleStage.DOWNLOADING.name)
+                        }
+                        if (localExists && actualLocalBytes in 0L until f.sizeBytes) {
+                            db.torrentFileDao().updateProgress(f.id, actualLocalBytes)
+                        }
+                        val prevPrio = if (hash.length == 40) {
+                            TorrentCloudService.restoreFilePriorityAndResume(hash, f.fileIndex)
+                        } else null
+                        restoredPartial++
+                        AppEventLogger.warn(
+                            EventCategory.FILE_COMPLETION,
+                            "[FILE_RECONCILIATION] hash=$hash torrent=${torrent.name} file=#${f.fileIndex}(${f.fileName}) " +
+                                "disk=$actualLocalBytes/${f.sizeBytes}B stage=${prevStage.name}->DOWNLOADING " +
+                                "prio=${prevPrio ?: "OFFLINE"}->DEFAULT prevState=${torrent.stateEnum.name}"
+                        )
                     }
                 }
 
-                // Update torrent COMPLETED state if every eligible file is now verified
-                if (torrent.downloadToCloud) {
-                    val refreshed = db.torrentFileDao().getForTorrentSync(torrent.id)
-                        .filter { !it.isEffectivePadding && it.priorityEnum != TorrentFilePriority.SKIP }
-                    if (refreshed.isNotEmpty() && refreshed.all { it.isUploadVerifiedOrLater }) {
-                        db.torrentDao().updateState(torrent.id, TorrentState.COMPLETED.name, "")
+                // Update torrent state using authoritative completion guard
+                val refreshedAll = db.torrentFileDao().getForTorrentSync(torrent.id)
+                val verdict = TorrentCompletionGuard.evaluate(
+                    downloadToCloud = torrent.downloadToCloud,
+                    allFiles = refreshedAll,
+                    saveDir = torrent.saveDir
+                )
+                if (torrentHasStrandedPartial || (verdict.hasIncompleteFiles && torrent.stateEnum == TorrentState.COMPLETED)) {
+                    if (torrent.stateEnum != TorrentState.PAUSED && torrent.stateEnum != TorrentState.ERROR) {
+                        db.torrentDao().updateState(torrent.id, TorrentState.DOWNLOADING.name, "")
+                        AppEventLogger.warn(
+                            EventCategory.FILE_COMPLETION,
+                            "[FILE_RECONCILIATION] hash=$hash torrent=${torrent.name} kept active in DOWNLOADING: ${verdict.summary()}"
+                        )
                     }
+                } else if (torrent.downloadToCloud && verdict.status == TorrentCompletionStatus.ALL_CLOUD_VERIFIED) {
+                    db.torrentDao().updateState(torrent.id, TorrentState.COMPLETED.name, "")
+                } else if (!torrent.downloadToCloud && verdict.status == TorrentCompletionStatus.ALL_DIRECT_COMPLETE) {
+                    db.torrentDao().updateState(torrent.id, TorrentState.COMPLETED.name, "")
                 }
             }
 
@@ -212,8 +293,9 @@ class ReconcileWorker(
                 if (promotedLocal > 0) append(", $promotedLocal local ready")
                 if (enqueuedUploads > 0) append(", $enqueuedUploads queued")
                 if (cleanedLocal > 0) append(", $cleanedLocal cleaned")
+                if (restoredPartial > 0) append(", $restoredPartial partial restored")
             }
-            AppEventLogger.info(EventCategory.CLOUD, "Reconcile finished — $summary")
+            AppEventLogger.info(EventCategory.CLOUD, "[FILE_RECONCILIATION] Reconcile finished — $summary")
             _status.value = ReconcileStatus(
                 isRunning = false,
                 activeTorrentId = null,

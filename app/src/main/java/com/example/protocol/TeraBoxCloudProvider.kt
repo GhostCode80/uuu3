@@ -48,7 +48,7 @@ import java.util.concurrent.TimeUnit
 class TeraBoxCloudProvider(
     private val drive: DriveEntity,
     rawCredentialOrBundle: String
-) : CloudProvider {
+) : CloudProvider, RemoteConflictOperations {
 
     companion object {
         const val MAX_SINGLE_FILE_BYTES = 4_241_280_204L // 3.95 GB TeraBox single-file safety guard
@@ -146,7 +146,8 @@ class TeraBoxCloudProvider(
             fileSize: Long,
             chunkSize: Int,
             nowMs: Long = System.currentTimeMillis(),
-            maxAgeMs: Long = maxUploadSessionAgeMs
+            maxAgeMs: Long = maxUploadSessionAgeMs,
+            sessionCreatedAtMs: Long? = null
         ): Boolean {
             if (cp.driveId != driveId) return false
             if (cp.remotePath != remotePath) return false
@@ -154,7 +155,10 @@ class TeraBoxCloudProvider(
             if (cp.chunkSizeBytes != chunkSize) return false
             if (cp.uploadId.isBlank()) return false
             if (maxAgeMs <= 0L) return false
-            val ageMs = nowMs - cp.updatedAtMs
+            val referenceMs = sessionCreatedAtMs
+                ?: TeraBoxSessionTracker.decodeSessionCreatedAtMs(cp.workingHost)
+                ?: cp.updatedAtMs
+            val ageMs = nowMs - referenceMs
             return ageMs in 0L..maxAgeMs
         }
 
@@ -185,6 +189,17 @@ class TeraBoxCloudProvider(
             val key = "${driveId}|${remotePath.lowercase()}"
             return remotePathLocks.computeIfAbsent(key) { Mutex() }
         }
+
+        /**
+         * Shared exclusive lock per `(driveId, remotePath)` used by both upload workers and
+         * [com.example.workers.RemoteConflictCoordinator] so two workers can never replace,
+         * delete, or commit the same remote path concurrently.
+         */
+        suspend fun <T> withRemotePathLock(
+            driveId: String,
+            remotePath: String,
+            block: suspend () -> T
+        ): T = lockForRemotePath(driveId, remotePath).withLock { block() }
 
         enum class ChunkResponseVerdict {
             OK,
@@ -244,9 +259,10 @@ class TeraBoxCloudProvider(
             if (effectiveErrno != 0) {
                 return ChunkValidationResult(ChunkResponseVerdict.ERRNO_ERROR, effectiveErrno, detail = "errno=$effectiveErrno")
             }
-            val serverMd5 = parsed.optString("md5").trim().lowercase()
-            val expectedNorm = expectedChunkMd5.trim().lowercase()
-            if (expectedNorm.length == 32 && serverMd5.length == 32 && serverMd5 != expectedNorm) {
+            val rawServerMd5 = parsed.optString("md5")
+            val serverMd5 = TeraBoxVerification.sanitizeMd5Hex(rawServerMd5)
+            val expectedNorm = TeraBoxVerification.sanitizeMd5Hex(expectedChunkMd5)
+            if (expectedNorm.isNotEmpty() && serverMd5.isNotEmpty() && serverMd5 != expectedNorm) {
                 return ChunkValidationResult(
                     verdict = ChunkResponseVerdict.MD5_MISMATCH,
                     errno = -1,
@@ -254,7 +270,10 @@ class TeraBoxCloudProvider(
                     detail = "chunk md5 mismatch server=$serverMd5 local=$expectedNorm"
                 )
             }
-            return ChunkValidationResult(ChunkResponseVerdict.OK, 0, serverMd5 = serverMd5)
+            val detail = if (TeraBoxVerification.isInvalidNonHexHash(rawServerMd5)) {
+                "server chunk hash non-MD5 format — skipped checksum compare"
+            } else ""
+            return ChunkValidationResult(ChunkResponseVerdict.OK, 0, serverMd5 = serverMd5, detail = detail)
         }
 
         enum class MergeResponseVerdict {
@@ -302,26 +321,42 @@ class TeraBoxCloudProvider(
             val errno = json.optInt("errno", -1)
             return when {
                 errno == 0 -> {
-                    val serverSize = json.optLong("size", -1L)
-                    val serverMd5 = json.optString("md5").trim().lowercase()
-                    if (serverSize >= 0L && serverSize != expectedSize) {
-                        MergeValidationResult(
+                    val parsedSize = TeraBoxVerification.parseServerSize(json, "size")
+                    val serverSize = parsedSize ?: -1L
+                    val rawServerMd5 = if (json.has("md5") && !json.isNull("md5")) json.optString("md5") else ""
+                    val serverMd5 = TeraBoxVerification.sanitizeMd5Hex(rawServerMd5)
+                    val expectedMd5 = TeraBoxVerification.sanitizeMd5Hex(expectedSingleChunkMd5)
+                    val sizeUnavailable = parsedSize == null || (serverSize == 0L && expectedSize > 0L)
+                    when {
+                        !sizeUnavailable && serverSize != expectedSize -> MergeValidationResult(
                             MergeResponseVerdict.SIZE_OR_MD5_MISMATCH,
                             0,
                             serverSize,
                             serverMd5,
                             "size mismatch server=$serverSize local=$expectedSize"
                         )
-                    } else if (expectedSingleChunkMd5.length == 32 && serverMd5.length == 32 && serverMd5 != expectedSingleChunkMd5.lowercase()) {
-                        MergeValidationResult(
+                        expectedMd5.isNotEmpty() && serverMd5.isNotEmpty() && serverMd5 != expectedMd5 -> MergeValidationResult(
                             MergeResponseVerdict.SIZE_OR_MD5_MISMATCH,
                             0,
                             serverSize,
                             serverMd5,
-                            "md5 mismatch server=$serverMd5 local=${expectedSingleChunkMd5.lowercase()}"
+                            "md5 mismatch server=$serverMd5 local=$expectedMd5"
                         )
-                    } else {
-                        MergeValidationResult(MergeResponseVerdict.OK_NEEDS_LIST_VERIFY, 0, serverSize, serverMd5)
+                        sizeUnavailable -> MergeValidationResult(
+                            MergeResponseVerdict.OK_NEEDS_LIST_VERIFY,
+                            0,
+                            serverSize,
+                            serverMd5,
+                            "METADATA_UNAVAILABLE from merge response (size=${if (parsedSize == null) "missing" else parsedSize}) — verifying via /api/list"
+                        )
+                        TeraBoxVerification.isInvalidNonHexHash(rawServerMd5) -> MergeValidationResult(
+                            MergeResponseVerdict.OK_NEEDS_LIST_VERIFY,
+                            0,
+                            serverSize,
+                            "",
+                            "server hash non-MD5 format — verifying via /api/list"
+                        )
+                        else -> MergeValidationResult(MergeResponseVerdict.OK_NEEDS_LIST_VERIFY, 0, serverSize, serverMd5)
                     }
                 }
                 errno == -8 -> MergeValidationResult(MergeResponseVerdict.ALREADY_EXISTS_MINUS_8, -8, detail = "path already exists")
@@ -724,6 +759,17 @@ class TeraBoxCloudProvider(
         return "/" + clean.trim('/').split('/').filter { it.isNotEmpty() }.joinToString("/")
     }
 
+    private fun normalizeFullRemotePath(rawOrRelativePath: String): String {
+        val base = normalizeRemoteDir(drive.basePath.ifBlank { "/" })
+        val clean = normalizeRemoteDir(rawOrRelativePath)
+        if (base == "/") return clean
+        return if (clean.equals(base, ignoreCase = true) || clean.startsWith("$base/", ignoreCase = true)) {
+            clean
+        } else {
+            normalizeRemoteDir(PathUtils.join(base, clean))
+        }
+    }
+
     private fun invalidateStatsCacheForAncestors(fullPath: String) {
         val norm = normalizeRemoteDir(fullPath)
         var cur = norm
@@ -732,6 +778,32 @@ class TeraBoxCloudProvider(
             if (cur == "/") break
             cur = PathUtils.parentOf(cur)
         }
+    }
+
+    override suspend fun invalidateCachesForFile(fullPath: String) {
+        val normalizedFull = normalizeFullRemotePath(fullPath)
+        val parentDir = normalizeRemoteDir(PathUtils.parentOf(normalizedFull))
+        invalidateStatsCacheForAncestors(parentDir)
+        var cur = normalizedFull
+        while (true) {
+            verifiedFolderCache.remove("${drive.id}|${cur.lowercase()}")
+            if (cur == "/") break
+            cur = PathUtils.parentOf(cur)
+        }
+    }
+
+    override fun describeError(errno: Int): String = describeErrno(errno, resolvedHost)
+
+    override fun isAuthErrno(errno: Int): Boolean =
+        errno == -6 || errno == 105 || errno == 400141 || errno == 9019 || errno == 4000020 || errno == 4000023
+
+    override suspend fun lookupRemoteFile(fullPath: String): Pair<Int, RemoteFile?> = withContext(Dispatchers.IO) {
+        if (cookieHeader.isBlank()) return@withContext -6 to null
+        val normalized = normalizeFullRemotePath(fullPath)
+        val parentDir = normalizeRemoteDir(PathUtils.parentOf(normalized))
+        val fileName = PathUtils.nameOf(normalized)
+        if (fileName.isBlank()) return@withContext -7 to null
+        findRemoteFile(parentDir, fileName)
     }
 
     private suspend fun listRawEntries(fullDirPath: String): Pair<Int, List<RemoteFile>> = withContext(Dispatchers.IO) {
@@ -755,16 +827,18 @@ class TeraBoxCloudProvider(
                 val obj = arr.getJSONObject(i)
                 val name = obj.optString("server_filename")
                 val isDir = obj.optInt("isdir", 0) == 1
-                val size = obj.optLong("size", 0L)
+                val parsedSize = if (isDir) 0L else (TeraBoxVerification.parseServerSize(obj, "size") ?: -1L)
                 val mtime = obj.optLong("server_mtime", 0L) * 1000L
+                val md5 = if (isDir) "" else TeraBoxVerification.parseRemoteMd5(obj)
                 allItems.add(
                     RemoteFile(
                         name = name,
                         path = PathUtils.join(target, name),
                         isDirectory = isDir,
-                        sizeBytes = if (isDir) 0L else size,
+                        sizeBytes = if (isDir) 0L else parsedSize.coerceAtLeast(0L),
                         lastModifiedMs = mtime,
-                        mimeType = if (isDir) "vnd.android.document/directory" else guessMimeType(name)
+                        mimeType = if (isDir) "vnd.android.document/directory" else guessMimeType(name),
+                        md5 = md5
                     )
                 )
             }
@@ -798,9 +872,9 @@ class TeraBoxCloudProvider(
                 if (isDir) continue
                 val name = obj.optString("server_filename")
                 if (name.equals(fileName, ignoreCase = true)) {
-                    val size = obj.optLong("size", -1L)
+                    val size = TeraBoxVerification.parseServerSize(obj, "size") ?: -1L
                     val mtime = obj.optLong("server_mtime", 0L) * 1000L
-                    val md5 = obj.optString("md5").trim().lowercase()
+                    val md5 = TeraBoxVerification.parseRemoteMd5(obj)
                     return@withContext 0 to RemoteFile(
                         name = name,
                         path = PathUtils.join(target, name),
@@ -1052,6 +1126,7 @@ class TeraBoxCloudProvider(
         onResumed: ((Int, Int) -> Unit)? = null,
         onStageChanged: ((String) -> Unit)? = null,
         beforeChunk: (suspend () -> Unit)? = null,
+        autoReplaceIncomplete: Boolean = false,
         onProgress: (Long, Long) -> Unit
     ): Long = withContext(Dispatchers.IO) {
         if (drive.readOnly) throw IllegalStateException("TeraBox drive is Read-Only")
@@ -1099,46 +1174,93 @@ class TeraBoxCloudProvider(
             }.getOrDefault("")
         }
 
-        suspend fun verifyExistingRemoteOrThrowConflict(existing: RemoteFile, reason: String): Long {
+        suspend fun verifyExistingRemoteOrThrowConflict(
+            existing: RemoteFile,
+            reason: String
+        ): RemoteConflictInfo {
             val localMd5 = computeFileMd5IfSingleChunk()
-            if (existing.sizeBytes != fileSize) {
-                throw RemotePathConflictException(
-                    remotePath = fullPath,
-                    localSize = fileSize,
-                    remoteSize = existing.sizeBytes,
-                    localMd5 = localMd5,
-                    remoteMd5 = existing.md5,
-                    message = "Remote path conflict at $fullPath (local=${fileSize}B, remote=${existing.sizeBytes}B) — refusing to overwrite or rename"
-                )
-            }
-            if (fileSize <= chunkSize && existing.md5.length == 32 && localMd5.length == 32 && existing.md5 != localMd5) {
-                throw RemotePathConflictException(
-                    remotePath = fullPath,
-                    localSize = fileSize,
-                    remoteSize = existing.sizeBytes,
-                    localMd5 = localMd5,
-                    remoteMd5 = existing.md5,
-                    message = "Remote MD5 conflict at $fullPath (local=$localMd5, remote=${existing.md5}) — refusing to overwrite or rename"
-                )
-            }
-            if (fileRowId != null && checkpointDao != null) {
-                runCatching { checkpointDao.deleteById(fileRowId) }
-            }
-            val md5Note = when {
-                fileSize <= chunkSize && existing.md5.length == 32 && localMd5.length == 32 -> "size+md5 verified"
-                else -> "size verified (${fileSize}B; multi-chunk md5 unavailable from /api/list)"
-            }
-            BlackBoxLogger.logFileOp("REMOTE_MATCH_VERIFIED", fullPath, "$reason: $md5Note")
-            onProgress(fileSize, fileSize)
-            return fileSize
+            val vr = TeraBoxVerification.evaluate(
+                expectedLocalSize = fileSize,
+                localMd5 = localMd5,
+                serverSizePresent = existing.sizeBytes >= 0L,
+                serverSize = existing.sizeBytes,
+                serverMd5Raw = existing.md5,
+                remoteEntryExists = true,
+                listErrno = 0,
+                isFreshPostUpload = false
+            )
+            val info = RemoteConflictInfo.classify(
+                remotePath = fullPath,
+                localSize = fileSize,
+                remoteSize = existing.sizeBytes,
+                localMd5 = localMd5,
+                remoteMd5 = TeraBoxVerification.sanitizeMd5Hex(existing.md5),
+                remoteConfirmedPresent = true,
+                reasonOverride = "${vr.state.name}: ${vr.reason} ($reason)"
+            )
+            return info
+        }
+
+        suspend fun throwConflict(info: RemoteConflictInfo): Nothing {
+            throw RemotePathConflictException(
+                remotePath = info.remotePath,
+                localSize = info.localSize,
+                remoteSize = info.remoteSize,
+                localMd5 = info.localMd5,
+                remoteMd5 = info.remoteMd5,
+                conflictInfo = info,
+                message = info.toErrorMessage()
+            )
         }
 
         // Check if exact remote path already exists BEFORE uploading
+        var didAutoReplaceIncomplete = false
         val (checkErrno, existingSameFile) = runCatching { findRemoteFile(resolvedParentDir, targetFileName) }
             .getOrDefault(-1 to null)
         if (checkErrno == 0 && existingSameFile != null) {
             onStageChanged?.invoke("REMOTE_VERIFICATION")
-            return@withContext verifyExistingRemoteOrThrowConflict(existingSameFile, "pre-upload check")
+            val conflictInfo = verifyExistingRemoteOrThrowConflict(existingSameFile, "pre-upload check")
+            if (conflictInfo.kind.isEligibleForAutoReplace && autoReplaceIncomplete && !didAutoReplaceIncomplete) {
+                didAutoReplaceIncomplete = true
+                BlackBoxLogger.logFileOp(
+                    "AUTO_REPLACE_INCOMPLETE_START",
+                    fullPath,
+                    "remote=${conflictInfo.remoteSize}B < local=${conflictInfo.localSize}B",
+                    operationId = opId
+                )
+                val delOutcome = deleteRemoteFileAndVerify(fullPath)
+                when (delOutcome) {
+                    is RemoteDeleteVerification.ConfirmedDeleted -> {
+                        invalidateCachesForFile(fullPath)
+                        if (fileRowId != null && checkpointDao != null) {
+                            runCatching { checkpointDao.deleteById(fileRowId) }
+                        }
+                        onProgress(0L, fileSize)
+                        BlackBoxLogger.logFileOp(
+                            "AUTO_REPLACE_INCOMPLETE_OK",
+                            fullPath,
+                            "deleted & verified via /api/list; restarting clean upload",
+                            operationId = opId
+                        )
+                    }
+                    is RemoteDeleteVerification.StillPresent -> {
+                        throwConflict(
+                            conflictInfo.copy(
+                                reason = "Incomplete remote file could not be confirmed deleted via /api/list — tap Replace or Retry"
+                            )
+                        )
+                    }
+                    is RemoteDeleteVerification.Failed -> {
+                        throwConflict(
+                            conflictInfo.copy(
+                                reason = "Auto-replace delete failed: ${delOutcome.message}"
+                            )
+                        )
+                    }
+                }
+            } else {
+                throwConflict(conflictInfo)
+            }
         }
 
         // Compute chunk MD5 list once (needed for any clean restart from chunk 0)
@@ -1184,15 +1306,26 @@ class TeraBoxCloudProvider(
 
         var forceFreshSession = false
         var confirmedSize = -1L
+        var lastFailedUploadId = ""
+        var lastSessionCreatedAtMs: Long? = null
 
         for (sessionAttempt in 0..MAX_SESSION_31355_RETRIES) {
             try {
-                // Attempt to resume from a persisted Room DB checkpoint ONLY if it matches AND is within
-                // the conservative session age window (prevents wasting bandwidth on stale uploadids).
+                // Attempt to resume from a persisted Room DB checkpoint ONLY if it matches AND the
+                // underlying /api/precreate session (not just last chunk updatedAtMs!) is within max age.
                 val rawCp = if (!forceFreshSession && fileRowId != null && checkpointDao != null) {
                     checkpointDao.getById(fileRowId)
                 } else null
                 val checkNowMs = System.currentTimeMillis()
+                val trackedCreatedAt = rawCp?.let {
+                    TeraBoxSessionTracker.resolveCheckpointSessionCreatedAtMs(
+                        workingHost = it.workingHost,
+                        driveId = drive.id,
+                        remotePath = fullPath,
+                        uploadId = it.uploadId,
+                        fallbackUpdatedAtMs = null
+                    )
+                }
                 val existingCp = if (rawCp != null) {
                     if (isUploadSessionReusable(
                             cp = rawCp,
@@ -1201,19 +1334,22 @@ class TeraBoxCloudProvider(
                             fileSize = fileSize,
                             chunkSize = chunkSize,
                             nowMs = checkNowMs,
-                            maxAgeMs = maxUploadSessionAgeMs
+                            maxAgeMs = maxUploadSessionAgeMs,
+                            sessionCreatedAtMs = trackedCreatedAt
                         )
                     ) {
                         rawCp
                     } else {
-                        val ageMs = checkNowMs - rawCp.updatedAtMs
+                        val refMs = trackedCreatedAt ?: rawCp.updatedAtMs
+                        val ageMs = TeraBoxSessionTracker.sessionAgeMs(refMs, checkNowMs)
                         BlackBoxLogger.logCloudApi(
                             operation = "PRECREATE_SESSION_EXPIRED",
                             path = fullPath,
                             httpStatus = 0,
                             latencyMs = 0L,
-                            detail = "discarding stale checkpoint ageMs=$ageMs maxAgeMs=$maxUploadSessionAgeMs prevPart=${rawCp.nextPartSeq}"
+                            detail = "[TERABOX_SESSION] discarding stale checkpoint uploadId=${rawCp.uploadId.take(12)} sessionAgeMs=$ageMs maxAgeMs=$maxUploadSessionAgeMs prevPart=${rawCp.nextPartSeq} persistedCreationTs=${trackedCreatedAt != null}"
                         )
+                        TeraBoxSessionTracker.removeSession(drive.id, fullPath, rawCp.uploadId)
                         if (fileRowId != null && checkpointDao != null) {
                             runCatching { checkpointDao.deleteById(fileRowId) }
                         }
@@ -1227,14 +1363,19 @@ class TeraBoxCloudProvider(
                 var totalChunks: Int
                 var startPartSeq: Int
                 var uploadedBytes: Long
+                var sessionCreatedAtMs: Long
+                var precreateInfo: PrecreateSessionInfo? = null
 
                 if (existingCp != null) {
-                    workingHost = existingCp.workingHost
+                    workingHost = TeraBoxSessionTracker.stripSessionMetadata(existingCp.workingHost)
                     uploadId = existingCp.uploadId
                     blockJson = existingCp.blockListJson
                     totalChunks = runCatching { JSONArray(blockJson).length() }.getOrDefault(0).coerceAtLeast(1)
                     startPartSeq = existingCp.nextPartSeq.coerceIn(0, totalChunks)
                     uploadedBytes = existingCp.uploadedBytes.coerceIn(0L, fileSize)
+                    sessionCreatedAtMs = trackedCreatedAt ?: existingCp.updatedAtMs
+                    TeraBoxSessionTracker.recordSessionCreated(drive.id, fullPath, uploadId, sessionCreatedAtMs)
+                    lastSessionCreatedAtMs = sessionCreatedAtMs
                     onResumed?.invoke(startPartSeq, totalChunks)
                     onProgress(uploadedBytes, fileSize)
                 } else {
@@ -1263,7 +1404,7 @@ class TeraBoxCloudProvider(
                     }
                     val preLatencyMs = (System.currentTimeMillis() - preStart).coerceAtLeast(0L)
                     val preErrno = preJson.optInt("errno", -1)
-                    val isFreshPrecreate = true // No valid recent checkpoint existed; starting a fresh uploadid session
+                    val isFreshPrecreate = true
                     com.example.workers.UploadScheduler.recordSessionCreateLatency(preLatencyMs, preErrno)
                     BlackBoxLogger.logCloudApi(
                         operation = "PRECREATE",
@@ -1272,7 +1413,7 @@ class TeraBoxCloudProvider(
                         latencyMs = preLatencyMs,
                         errno = preErrno,
                         chunkSizeBytes = chunkSize,
-                        detail = "chunks=$totalChunks fresh=$isFreshPrecreate rtype=0",
+                        detail = "[TERABOX_SESSION] chunks=$totalChunks fresh=$isFreshPrecreate return_type=${preJson.optInt("return_type", 1)} rtype=0 attempt=${sessionAttempt + 1}",
                         operationId = opId,
                         extraMeta = mapOf("session_create_ms" to preLatencyMs)
                     )
@@ -1280,7 +1421,7 @@ class TeraBoxCloudProvider(
                         stage = com.example.diagnostics.DataFlowStage.SESSION_CREATE,
                         subsystem = "TERABOX_UPLOAD",
                         operationId = opId,
-                        detail = "precreate errno=$preErrno chunks=$totalChunks",
+                        detail = "precreate errno=$preErrno chunks=$totalChunks return_type=${preJson.optInt("return_type", 1)}",
                         fileId = fileRowId.orEmpty(),
                         durationMs = preLatencyMs
                     )
@@ -1289,21 +1430,64 @@ class TeraBoxCloudProvider(
                             .getOrDefault(-1 to null)
                         if (eErrno == 0 && existing != null) {
                             onStageChanged?.invoke("REMOTE_VERIFICATION")
-                            return@withContext verifyExistingRemoteOrThrowConflict(existing, "precreate errno=-8")
+                            throwConflict(verifyExistingRemoteOrThrowConflict(existing, "precreate errno=-8"))
                         }
-                        throw IllegalStateException("TeraBox reported existing path at $fullPath (errno=-8) — unable to verify metadata")
+                        throwConflict(
+                            RemoteConflictInfo.classify(
+                                remotePath = fullPath,
+                                localSize = fileSize,
+                                remoteSize = -1L,
+                                remoteConfirmedPresent = false,
+                                metadataError = "TeraBox reported existing path (errno=-8) but metadata could not be verified via /api/list"
+                            )
+                        )
                     }
                     if (preErrno != 0) throw IllegalStateException(describeErrno(preErrno, preHost))
-                    val returnedId = preJson.optString("uploadid")
+
+                    val parsedInfo = TeraBoxSessionTracker.parsePrecreateSessionInfo(preJson, preHost, totalChunks)
+                    precreateInfo = parsedInfo
+
+                    if (parsedInfo.isRapidUploadHit) {
+                        val rapidConfirmed = verifyRemoteAfterRapidHit(
+                            resolvedParentDir = resolvedParentDir,
+                            targetFileName = targetFileName,
+                            fullPath = fullPath,
+                            fileSize = fileSize,
+                            fileRowId = fileRowId,
+                            checkpointDao = checkpointDao,
+                            opId = opId,
+                            onStageChanged = onStageChanged
+                        )
+                        if (rapidConfirmed != null) {
+                            confirmedSize = rapidConfirmed
+                            break
+                        }
+                    }
+
+                    val returnedId = parsedInfo.uploadId
                     if (returnedId.isBlank()) throw IllegalStateException("TeraBox did not return an uploadid on $preHost")
                     workingHost = preHost
                     uploadId = returnedId
+                    sessionCreatedAtMs = System.currentTimeMillis()
+                    lastSessionCreatedAtMs = sessionCreatedAtMs
+                    TeraBoxSessionTracker.recordSessionCreated(drive.id, fullPath, uploadId, sessionCreatedAtMs)
+
+                    val missingBlocks = parsedInfo.missingBlockIndices
+                    val cachedBlockCount = (totalChunks - missingBlocks.size).coerceAtLeast(0)
                     startPartSeq = 0
-                    uploadedBytes = 0L
+                    uploadedBytes = computeCachedUploadedBytes(totalChunks, missingBlocks, chunkSize, fileSize)
 
                     if (forceFreshSession) {
-                        onResumed?.invoke(0, totalChunks)
-                        onProgress(0L, fileSize)
+                        BlackBoxLogger.logCloudApi(
+                            operation = "SESSION_REFRESH_OK",
+                            path = fullPath,
+                            httpStatus = 200,
+                            latencyMs = preLatencyMs,
+                            detail = "[TERABOX_SESSION] refreshed uploadId=${uploadId.take(12)} cachedChunks=$cachedBlockCount/$totalChunks missing=${missingBlocks.size} return_type=${parsedInfo.returnType}",
+                            operationId = opId
+                        )
+                        onResumed?.invoke(cachedBlockCount, totalChunks)
+                        onProgress(uploadedBytes, fileSize)
                     }
 
                     if (fileRowId != null && checkpointDao != null) {
@@ -1312,13 +1496,13 @@ class TeraBoxCloudProvider(
                                 fileRowId = fileRowId,
                                 driveId = drive.id,
                                 remotePath = fullPath,
-                                workingHost = workingHost,
+                                workingHost = TeraBoxSessionTracker.encodeWorkingHostWithCreatedAt(workingHost, sessionCreatedAtMs),
                                 uploadId = uploadId,
                                 blockListJson = blockJson,
                                 totalSizeBytes = fileSize,
                                 chunkSizeBytes = chunkSize,
                                 nextPartSeq = 0,
-                                uploadedBytes = 0L
+                                uploadedBytes = uploadedBytes
                             )
                         )
                     }
@@ -1476,13 +1660,14 @@ class TeraBoxCloudProvider(
                                             )
                                         }
                                         ChunkResponseVerdict.SESSION_EXPIRED_31355 -> {
-                                            com.example.workers.UploadScheduler.recordServerThrottle("SUPERFILE2 errno=31355 chunk=$seq")
+                                            com.example.workers.UploadScheduler.recordSessionError("SUPERFILE2 errno=31355 chunk=$seq")
                                             throw SessionExpiredRestartException(31355, describeErrno(31355, workingHost))
                                         }
                                         ChunkResponseVerdict.SESSION_EXPIRED_HTTP -> {
                                             if (fileRowId != null && checkpointDao != null) {
                                                 runCatching { checkpointDao.deleteById(fileRowId) }
                                             }
+                                            com.example.workers.UploadScheduler.recordSessionError("SUPERFILE2 HTTP ${resp.code} chunk=$seq")
                                             throw SessionExpiredRestartException(resp.code, "TeraBox chunk $seq expired (HTTP ${resp.code}) — refreshing session")
                                         }
                                         ChunkResponseVerdict.AUTH_EXPIRED -> {
@@ -1501,7 +1686,7 @@ class TeraBoxCloudProvider(
                                             throw IllegalStateException("TeraBox chunk $seq server error (HTTP ${resp.code})")
                                         }
                                         ChunkResponseVerdict.NON_JSON_OR_INVALID_BODY -> {
-                                            com.example.workers.UploadScheduler.recordServerThrottle("SUPERFILE2 non-JSON HTTP ${resp.code}")
+                                            com.example.workers.UploadScheduler.recordRetryAttempt(isTimeout = false, detail = "SUPERFILE2 non-JSON HTTP ${resp.code}")
                                             throw IllegalStateException("TeraBox chunk $seq returned non-JSON response (HTTP ${resp.code})")
                                         }
                                         ChunkResponseVerdict.MD5_MISMATCH -> {
@@ -1569,9 +1754,23 @@ class TeraBoxCloudProvider(
                     return sliceLen
                 }
 
+                lastFailedUploadId = uploadId
                 while (partSeq < totalChunks) {
                     // Verify worker lock ownership (if provided) before sending every chunk
                     beforeChunk?.invoke()
+                    if (!TeraBoxSessionTracker.shouldUploadChunk(partSeq, precreateInfo)) {
+                        BlackBoxLogger.logCloudApi(
+                            operation = "SUPERFILE2_SKIP_CACHED",
+                            path = fullPath,
+                            httpStatus = 200,
+                            latencyMs = 0L,
+                            chunkIndex = partSeq,
+                            detail = "[TERABOX_SESSION] skipping chunk #$partSeq (already cached per /api/precreate block_list)",
+                            operationId = opId
+                        )
+                        partSeq += 1
+                        continue
+                    }
                     // Strictly 1 sequential chunk stream per file so concurrent file uploads
                     // use at most N HTTP streams total (low heap memory on Android 11).
                     inFlightBytes.set(0L)
@@ -1580,14 +1779,14 @@ class TeraBoxCloudProvider(
                     partSeq += 1
                     uploadedBytes = (uploadedBytes + chunkBytes).coerceAtMost(fileSize)
 
-                    // Persist exact contiguous checkpoint after each completed chunk
+                    // Persist exact contiguous checkpoint while keeping immutable session creation timestamp
                     if (fileRowId != null && checkpointDao != null) {
                         checkpointDao.upsert(
                             UploadCheckpointEntity(
                                 fileRowId = fileRowId,
                                 driveId = drive.id,
                                 remotePath = fullPath,
-                                workingHost = workingHost,
+                                workingHost = TeraBoxSessionTracker.encodeWorkingHostWithCreatedAt(workingHost, sessionCreatedAtMs),
                                 uploadId = uploadId,
                                 blockListJson = blockJson,
                                 totalSizeBytes = fileSize,
@@ -1605,7 +1804,28 @@ class TeraBoxCloudProvider(
                     }
                 }
 
-                // Step 4: Idempotent commit via /api/create with strict JSON + errno==0 + independent /api/list verify
+                // Step 4: Verify upload session age BEFORE MERGE_CREATE so >10-minute sessions
+                // proactively refresh via /api/precreate instead of hitting errno=31355.
+                val mergeCheckNowMs = System.currentTimeMillis()
+                val currentSessionAgeMs = TeraBoxSessionTracker.sessionAgeMs(sessionCreatedAtMs, mergeCheckNowMs)
+                if (!TeraBoxSessionTracker.isSessionValidForMerge(sessionCreatedAtMs, mergeCheckNowMs, maxUploadSessionAgeMs)) {
+                    lastFailedUploadId = uploadId
+                    BlackBoxLogger.logCloudApi(
+                        operation = "MERGE_PRECHECK_EXPIRED",
+                        path = fullPath,
+                        httpStatus = 0,
+                        latencyMs = 0L,
+                        errno = 31355,
+                        detail = "[TERABOX_SESSION] session expired before MERGE_CREATE ageMs=$currentSessionAgeMs maxAgeMs=$maxUploadSessionAgeMs uploadId=${uploadId.take(12)} — refreshing via /api/precreate",
+                        operationId = opId
+                    )
+                    throw SessionExpiredRestartException(
+                        31355,
+                        "TeraBox upload session exceeded ${maxUploadSessionAgeMs / 60_000L}m (age=${currentSessionAgeMs / 1000L}s) — refreshing before MERGE_CREATE"
+                    )
+                }
+
+                // Idempotent commit via /api/create with strict JSON + errno==0 + independent /api/list verify
                 confirmedSize = -1L
                 var lastCommitErr: Exception? = null
                 var useJs = finalJs
@@ -1659,58 +1879,87 @@ class TeraBoxCloudProvider(
                                         val (vErrno, remoteEntry) = runCatching { findRemoteFile(resolvedParentDir, targetFileName) }
                                             .getOrDefault(-1 to null)
                                         val verifyLat = (System.currentTimeMillis() - verifyStart).coerceAtLeast(0L)
-                                        if (vErrno != 0 || remoteEntry == null) {
-                                            throw IllegalStateException("TeraBox independent /api/list verification failed (errno=$vErrno) — keeping local file")
-                                        }
-                                        if (remoteEntry.sizeBytes != fileSize) {
-                                            throw RemotePathConflictException(
-                                                remotePath = fullPath,
-                                                localSize = fileSize,
-                                                remoteSize = remoteEntry.sizeBytes,
-                                                localMd5 = computeFileMd5IfSingleChunk(),
-                                                remoteMd5 = remoteEntry.md5,
-                                                message = "TeraBox post-commit size mismatch via /api/list (server=${remoteEntry.sizeBytes}, local=$fileSize)"
-                                            )
-                                        }
-                                        if (expectedSingleMd5.length == 32 && remoteEntry.md5.length == 32 && remoteEntry.md5 != expectedSingleMd5) {
-                                            throw IllegalStateException("TeraBox post-commit MD5 mismatch via /api/list")
-                                        }
-                                        BlackBoxLogger.logFileOp(
-                                            "VERIFY_LIST_OK",
-                                            fullPath,
-                                            "confirmed ${remoteEntry.sizeBytes}B via /api/list in ${verifyLat}ms",
-                                            operationId = opId
+                                        val vr = TeraBoxVerification.evaluate(
+                                            expectedLocalSize = fileSize,
+                                            localMd5 = expectedSingleMd5,
+                                            serverSizePresent = remoteEntry != null && remoteEntry.sizeBytes >= 0L,
+                                            serverSize = remoteEntry?.sizeBytes ?: -1L,
+                                            serverMd5Raw = remoteEntry?.md5.orEmpty(),
+                                            remoteEntryExists = remoteEntry != null,
+                                            listErrno = vErrno,
+                                            isFreshPostUpload = true
                                         )
-                                        BlackBoxLogger.recordDataFlow(
-                                            stage = com.example.diagnostics.DataFlowStage.REMOTE_VERIFY,
-                                            subsystem = "TERABOX_VERIFY",
-                                            operationId = opId,
-                                            detail = "verified ${remoteEntry.sizeBytes}B via /api/list",
-                                            fileId = fileRowId.orEmpty(),
-                                            durationMs = verifyLat
-                                        )
-                                        // Only AFTER independent /api/list verification do we count bytes as CONFIRMED
-                                        BlackBoxLogger.recordDataFlow(
-                                            stage = com.example.diagnostics.DataFlowStage.UPLOAD_COMPLETE,
-                                            subsystem = "TERABOX_UPLOAD",
-                                            operationId = opId,
-                                            detail = "confirmed upload ${remoteEntry.sizeBytes}B",
-                                            fileId = fileRowId.orEmpty(),
-                                            bytesDelta = remoteEntry.sizeBytes
-                                        )
-                                        confirmedSize = remoteEntry.sizeBytes
+                                        when (vr.state) {
+                                            RemoteVerificationState.VERIFIED_IDENTICAL,
+                                            RemoteVerificationState.VERIFIED_UPLOADED -> {
+                                                BlackBoxLogger.logFileOp(
+                                                    "VERIFY_LIST_OK",
+                                                    fullPath,
+                                                    "state=${vr.state.name} confirmed ${vr.serverSize}B via /api/list in ${verifyLat}ms (${vr.reason})",
+                                                    operationId = opId
+                                                )
+                                                BlackBoxLogger.recordDataFlow(
+                                                    stage = com.example.diagnostics.DataFlowStage.REMOTE_VERIFY,
+                                                    subsystem = "TERABOX_VERIFY",
+                                                    operationId = opId,
+                                                    detail = "${vr.state.name} ${vr.serverSize}B via /api/list",
+                                                    fileId = fileRowId.orEmpty(),
+                                                    durationMs = verifyLat
+                                                )
+                                                BlackBoxLogger.recordDataFlow(
+                                                    stage = com.example.diagnostics.DataFlowStage.UPLOAD_COMPLETE,
+                                                    subsystem = "TERABOX_UPLOAD",
+                                                    operationId = opId,
+                                                    detail = "confirmed upload ${vr.serverSize}B (${vr.state.name})",
+                                                    fileId = fileRowId.orEmpty(),
+                                                    bytesDelta = vr.serverSize
+                                                )
+                                                confirmedSize = vr.serverSize
+                                            }
+                                            RemoteVerificationState.CHECKSUM_MISMATCH -> {
+                                                throw IllegalStateException("TeraBox post-commit ${vr.state.name}: ${vr.reason} — keeping local file")
+                                            }
+                                            RemoteVerificationState.VERIFICATION_FAILED -> {
+                                                if (remoteEntry != null && vErrno == 0) {
+                                                    throw RemotePathConflictException(
+                                                        remotePath = fullPath,
+                                                        localSize = fileSize,
+                                                        remoteSize = remoteEntry.sizeBytes,
+                                                        localMd5 = computeFileMd5IfSingleChunk(),
+                                                        remoteMd5 = remoteEntry.md5,
+                                                        message = "TeraBox post-commit verification failed: ${vr.reason}"
+                                                    )
+                                                } else {
+                                                    throw IllegalStateException("TeraBox independent /api/list verification failed: ${vr.reason} — keeping local file")
+                                                }
+                                            }
+                                            RemoteVerificationState.METADATA_UNAVAILABLE,
+                                            RemoteVerificationState.VERIFICATION_PENDING,
+                                            RemoteVerificationState.SIZE_MATCH_ONLY -> {
+                                                throw IllegalStateException("TeraBox post-commit ${vr.state.name}: ${vr.reason} — keeping local file")
+                                            }
+                                        }
                                     }
                                     MergeResponseVerdict.ALREADY_EXISTS_MINUS_8 -> {
                                         onStageChanged?.invoke("REMOTE_VERIFICATION")
                                         val (eErrno, existing) = runCatching { findRemoteFile(resolvedParentDir, targetFileName) }
                                             .getOrDefault(-1 to null)
                                         if (eErrno == 0 && existing != null) {
-                                            confirmedSize = verifyExistingRemoteOrThrowConflict(existing, "commit errno=-8")
+                                            throwConflict(verifyExistingRemoteOrThrowConflict(existing, "commit errno=-8"))
                                         } else {
-                                            throw IllegalStateException("TeraBox commit reported existing path (errno=-8) at $fullPath")
+                                            throwConflict(
+                                                RemoteConflictInfo.classify(
+                                                    remotePath = fullPath,
+                                                    localSize = fileSize,
+                                                    remoteSize = -1L,
+                                                    remoteConfirmedPresent = false,
+                                                    metadataError = "TeraBox commit reported existing path (errno=-8) — unable to verify metadata"
+                                                )
+                                            )
                                         }
                                     }
                                     MergeResponseVerdict.SESSION_EXPIRED_31355 -> {
+                                        com.example.workers.UploadScheduler.recordSessionError("MERGE_CREATE errno=31355")
                                         // Let outer handler verify /api/list BEFORE clearing checkpoint or restarting
                                         throw SessionExpiredRestartException(31355, describeErrno(31355, workingHost))
                                     }
@@ -1732,7 +1981,13 @@ class TeraBoxCloudProvider(
                                             .getOrDefault(-1 to null)
                                         if (checkE == 0 && existing != null) {
                                             onStageChanged?.invoke("REMOTE_VERIFICATION")
-                                            confirmedSize = verifyExistingRemoteOrThrowConflict(existing, "post-merge-transient check")
+                                            val postInfo = verifyExistingRemoteOrThrowConflict(existing, "post-merge-transient check")
+                                            if (postInfo.kind == RemoteConflictKind.IDENTICAL) {
+                                                // Fresh commit we just uploaded — confirm size matches
+                                                confirmedSize = existing.sizeBytes
+                                            } else {
+                                                throwConflict(postInfo)
+                                            }
                                         } else {
                                             lastCommitErr = IllegalStateException("TeraBox commit transient failure (${mergeCheck.detail})")
                                             if (attempt < 2) delay(2_000L * (attempt + 1))
@@ -1777,8 +2032,13 @@ class TeraBoxCloudProvider(
                                 .getOrDefault(-1 to null)
                             if (checkE == 0 && existing != null) {
                                 onStageChanged?.invoke("REMOTE_VERIFICATION")
-                                confirmedSize = verifyExistingRemoteOrThrowConflict(existing, "post-merge-timeout check")
-                                break
+                                val postInfo = verifyExistingRemoteOrThrowConflict(existing, "post-merge-timeout check")
+                                if (postInfo.kind == RemoteConflictKind.IDENTICAL) {
+                                    confirmedSize = existing.sizeBytes
+                                    break
+                                } else {
+                                    throwConflict(postInfo)
+                                }
                             }
                         }
                         if (attempt < 2) delay(1500L * (attempt + 1))
@@ -1788,57 +2048,39 @@ class TeraBoxCloudProvider(
                     throw (lastCommitErr ?: IllegalStateException("TeraBox commit verification failed on $workingHost"))
                 }
 
-                // Remove persisted checkpoint ONLY after verified commit
+                // Remove persisted checkpoint & session tracking ONLY after verified commit
+                TeraBoxSessionTracker.removeSession(drive.id, fullPath, uploadId)
                 if (fileRowId != null && checkpointDao != null) {
                     runCatching { checkpointDao.deleteById(fileRowId) }
                 }
                 invalidateStatsCacheForAncestors(PathUtils.parentOf(fullPath))
                 break
             } catch (e: SessionExpiredRestartException) {
-                // Before discarding checkpoint or re-uploading a single byte, inspect remote metadata
-                // via /api/list in case TeraBox already committed the file despite returning errno=31355.
-                val (vErrno, existingRemote) = runCatching { findRemoteFile(resolvedParentDir, targetFileName) }
-                    .getOrDefault(-1 to null)
-                if (vErrno == 0 && existingRemote != null) {
-                    onStageChanged?.invoke("REMOTE_VERIFICATION")
-                    confirmedSize = verifyExistingRemoteOrThrowConflict(existingRemote, "post-31355 remote check")
+                val recovery = handleSessionExpired31355(
+                    errno = e.errno,
+                    activeHost = activeHost,
+                    resolvedParentDir = resolvedParentDir,
+                    targetFileName = targetFileName,
+                    fullPath = fullPath,
+                    fileSize = fileSize,
+                    fileRowId = fileRowId,
+                    checkpointDao = checkpointDao,
+                    lastFailedUploadId = lastFailedUploadId,
+                    lastSessionCreatedAtMs = lastSessionCreatedAtMs,
+                    sessionAttempt = sessionAttempt,
+                    opId = opId,
+                    onStageChanged = onStageChanged,
+                    verifyExisting = { existing, ctx -> verifyExistingRemoteOrThrowConflict(existing, ctx) }
+                )
+                if (recovery.confirmedRemoteSize != null) {
+                    confirmedSize = recovery.confirmedRemoteSize
                     break
                 }
-                if (fileRowId != null && checkpointDao != null) {
-                    runCatching { checkpointDao.deleteById(fileRowId) }
-                }
-                if (sessionAttempt < MAX_SESSION_31355_RETRIES) {
-                    val retryNum = sessionAttempt + 1
-                    val (refreshedJs, refreshedBds) = ensureTokens(activeHost, forceRefresh = true)
-                    precheckJs = refreshedJs
-                    activeBds = refreshedBds
-                    BlackBoxLogger.logCloudApi(
-                        operation = "SESSION_RESTART_FRESH",
-                        path = fullPath,
-                        httpStatus = 0,
-                        latencyMs = 0L,
-                        errno = e.errno,
-                        detail = "remote not found after errno=${e.errno}; refreshed tokens & starting fresh precreate retry $retryNum/$MAX_SESSION_31355_RETRIES (reusing block MD5s)",
-                        operationId = opId,
-                        retryAttempt = retryNum
-                    )
-                    BlackBoxLogger.logInterruption(
-                        category = com.example.diagnostics.InterruptionCategory.SERVER_DELAY,
-                        subsystem = "TERABOX_SESSION",
-                        operationId = opId,
-                        fileId = fileRowId.orEmpty(),
-                        previousState = "UPLOADING_OR_MERGING",
-                        newState = "SESSION_RESTART",
-                        measuredConditions = "errno=${e.errno},retry=$retryNum/$MAX_SESSION_31355_RETRIES,tokens_refreshed=true",
-                        rootCause = "Remote file absent after session error errno=${e.errno}",
-                        isInferredCause = false,
-                        recoveryAction = "refresh_tokens_and_fresh_precreate_reusing_block_md5s",
-                        recoveryResult = "retrying_$retryNum",
-                        dataAffectedBytes = fileSize
-                    )
+                if (recovery.refreshedTokens != null) {
+                    precheckJs = recovery.refreshedTokens.first
+                    activeBds = recovery.refreshedTokens.second
                     forceFreshSession = true
-                    onProgress(0L, fileSize)
-                    delay(1200L * retryNum)
+                    delay(1200L * (sessionAttempt + 1))
                     continue
                 }
                 throw e
@@ -1846,6 +2088,169 @@ class TeraBoxCloudProvider(
         }
         confirmedSize
         } // end pathMutex.withLock
+    }
+
+    private data class SessionExpiredRecoveryResult(
+        val confirmedRemoteSize: Long? = null,
+        val refreshedTokens: Pair<String, String>? = null
+    )
+
+    private fun computeCachedUploadedBytes(
+        totalChunks: Int,
+        missingBlocks: Set<Int>,
+        chunkSize: Int,
+        fileSize: Long
+    ): Long {
+        val cachedBlockCount = (totalChunks - missingBlocks.size).coerceAtLeast(0)
+        if (cachedBlockCount <= 0 || cachedBlockCount >= totalChunks) return 0L
+        var cachedBytes = 0L
+        for (idx in 0 until totalChunks) {
+            if (idx !in missingBlocks) {
+                val off = idx.toLong() * chunkSize.toLong()
+                cachedBytes += minOf(chunkSize.toLong(), (fileSize - off).coerceAtLeast(0L))
+            }
+        }
+        return cachedBytes.coerceIn(0L, fileSize)
+    }
+
+    private suspend fun verifyRemoteAfterRapidHit(
+        resolvedParentDir: String,
+        targetFileName: String,
+        fullPath: String,
+        fileSize: Long,
+        fileRowId: String?,
+        checkpointDao: UploadCheckpointDao?,
+        opId: String,
+        onStageChanged: ((String) -> Unit)?
+    ): Long? {
+        onStageChanged?.invoke("REMOTE_VERIFICATION")
+        val (vErrno, remoteEntry) = runCatching { findRemoteFile(resolvedParentDir, targetFileName) }
+            .getOrDefault(-1 to null)
+        if (vErrno == 0 && remoteEntry != null && remoteEntry.sizeBytes == fileSize) {
+            BlackBoxLogger.logFileOp(
+                "TERABOX_SESSION_RAPID_HIT",
+                fullPath,
+                "[TERABOX_SESSION] return_type=2 verified ${remoteEntry.sizeBytes}B via /api/list",
+                operationId = opId
+            )
+            if (fileRowId != null && checkpointDao != null) {
+                runCatching { checkpointDao.deleteById(fileRowId) }
+            }
+            invalidateStatsCacheForAncestors(PathUtils.parentOf(fullPath))
+            return remoteEntry.sizeBytes
+        }
+        BlackBoxLogger.logCloudApi(
+            operation = "PRECREATE_RAPID_VERIFY_PENDING",
+            path = fullPath,
+            httpStatus = 200,
+            latencyMs = 0L,
+            errno = vErrno,
+            detail = "[TERABOX_SESSION] return_type=2 but /api/list did not confirm exact size yet (remote=${remoteEntry?.sizeBytes ?: -1}/$fileSize)"
+        )
+        return null
+    }
+
+    private suspend fun handleSessionExpired31355(
+        errno: Int,
+        activeHost: String,
+        resolvedParentDir: String,
+        targetFileName: String,
+        fullPath: String,
+        fileSize: Long,
+        fileRowId: String?,
+        checkpointDao: UploadCheckpointDao?,
+        lastFailedUploadId: String,
+        lastSessionCreatedAtMs: Long?,
+        sessionAttempt: Int,
+        opId: String,
+        onStageChanged: ((String) -> Unit)?,
+        verifyExisting: suspend (RemoteFile, String) -> RemoteConflictInfo
+    ): SessionExpiredRecoveryResult {
+        val expiredAgeMs = lastSessionCreatedAtMs?.let { TeraBoxSessionTracker.sessionAgeMs(it) } ?: -1L
+        val (vErrno, existingRemote) = runCatching { findRemoteFile(resolvedParentDir, targetFileName) }
+            .getOrDefault(-1 to null)
+        if (vErrno == 0 && existingRemote != null) {
+            onStageChanged?.invoke("REMOTE_VERIFICATION")
+            val postInfo = verifyExisting(existingRemote, "post-31355 remote check")
+            val hasVerifiedIdentity = postInfo.kind == RemoteConflictKind.IDENTICAL &&
+                postInfo.reason.contains("VERIFIED_IDENTICAL", ignoreCase = true)
+            if (hasVerifiedIdentity) {
+                BlackBoxLogger.logCloudApi(
+                    operation = "SESSION_31355_REMOTE_CONFIRMED",
+                    path = fullPath,
+                    httpStatus = 200,
+                    latencyMs = 0L,
+                    errno = errno,
+                    detail = "[TERABOX_SESSION] remote file verified identical (valid 32-hex MD5, ${existingRemote.sizeBytes}B) after errno=$errno sessionAgeMs=$expiredAgeMs",
+                    operationId = opId,
+                    level = com.example.diagnostics.BlackBoxLevel.INFO
+                )
+                if (lastFailedUploadId.isNotBlank()) {
+                    TeraBoxSessionTracker.removeSession(drive.id, fullPath, lastFailedUploadId)
+                }
+                if (fileRowId != null && checkpointDao != null) {
+                    runCatching { checkpointDao.deleteById(fileRowId) }
+                }
+                return SessionExpiredRecoveryResult(confirmedRemoteSize = existingRemote.sizeBytes)
+            } else {
+                // SIZE_MATCH_ONLY (missing/non-hex hash on multi-chunk /api/list), DIFFERENT, INCOMPLETE, or UNCERTAIN:
+                // Never claim identical content solely from matching byte size; retain local file and checkpoint.
+                BlackBoxLogger.logCloudApi(
+                    operation = "SESSION_31355_UNVERIFIED_REMOTE",
+                    path = fullPath,
+                    httpStatus = 200,
+                    latencyMs = 0L,
+                    errno = errno,
+                    detail = "[TERABOX_SESSION] remote file present after errno=$errno (${postInfo.kind.name}: ${postInfo.reason.take(120)}); retaining local file & checkpoint for user/safe review",
+                    operationId = opId,
+                    level = com.example.diagnostics.BlackBoxLevel.WARN
+                )
+                throw RemotePathConflictException(
+                    remotePath = postInfo.remotePath,
+                    localSize = postInfo.localSize,
+                    remoteSize = postInfo.remoteSize,
+                    conflictInfo = postInfo,
+                    message = postInfo.toErrorMessage()
+                )
+            }
+        }
+        if (lastFailedUploadId.isNotBlank()) {
+            TeraBoxSessionTracker.removeSession(drive.id, fullPath, lastFailedUploadId)
+        }
+        if (sessionAttempt < MAX_SESSION_31355_RETRIES) {
+            val retryNum = sessionAttempt + 1
+            val refreshed = ensureTokens(activeHost, forceRefresh = true)
+            BlackBoxLogger.logCloudApi(
+                operation = "SESSION_RESTART_FRESH",
+                path = fullPath,
+                httpStatus = 0,
+                latencyMs = 0L,
+                errno = errno,
+                detail = "[TERABOX_SESSION] remote absent after errno=$errno sessionAgeMs=$expiredAgeMs; refreshed tokens & calling /api/precreate retry $retryNum/$MAX_SESSION_31355_RETRIES (preserving checkpoint until block_list checked)",
+                operationId = opId,
+                retryAttempt = retryNum,
+                level = com.example.diagnostics.BlackBoxLevel.WARN
+            )
+            BlackBoxLogger.logInterruption(
+                category = com.example.diagnostics.InterruptionCategory.SERVER_DELAY,
+                subsystem = "TERABOX_SESSION",
+                operationId = opId,
+                fileId = fileRowId.orEmpty(),
+                previousState = "UPLOADING_OR_MERGING",
+                newState = "SESSION_REFRESH",
+                measuredConditions = "errno=$errno,sessionAgeMs=$expiredAgeMs,retry=$retryNum/$MAX_SESSION_31355_RETRIES,tokens_refreshed=true",
+                rootCause = "Upload session expired or rejected with errno=$errno",
+                isInferredCause = false,
+                recoveryAction = "list_check_then_refresh_tokens_and_precreate_inspecting_return_type_and_block_list",
+                recoveryResult = "retrying_$retryNum",
+                dataAffectedBytes = fileSize
+            )
+            return SessionExpiredRecoveryResult(refreshedTokens = refreshed)
+        }
+        if (fileRowId != null && checkpointDao != null) {
+            runCatching { checkpointDao.deleteById(fileRowId) }
+        }
+        return SessionExpiredRecoveryResult()
     }
 
     override suspend fun uploadFromStream(
@@ -1955,9 +2360,9 @@ class TeraBoxCloudProvider(
         invalidateStatsCacheForAncestors(PathUtils.parentOf(full))
     }
 
-    override suspend fun delete(path: String, isDirectory: Boolean) = withContext(Dispatchers.IO) {
-        val full = PathUtils.join(drive.basePath.ifBlank { "/" }, path)
-        val fileListJson = JSONArray().put(full).toString()
+    private suspend fun deleteFullPathRaw(fullPath: String): Pair<Int, String> = withContext(Dispatchers.IO) {
+        val normalized = normalizeFullRemotePath(fullPath)
+        val fileListJson = JSONArray().put(normalized).toString()
         val (host, json) = executeJsonAcrossMirrors { h, js, bds ->
             val body = FormBody.Builder().add("filelist", fileListJson).build()
             Request.Builder()
@@ -1967,8 +2372,104 @@ class TeraBoxCloudProvider(
                 .build()
         }
         val errno = json.optInt("errno", -1)
+        errno to host
+    }
+
+    override suspend fun delete(path: String, isDirectory: Boolean) = withContext(Dispatchers.IO) {
+        val full = normalizeFullRemotePath(path)
+        val (errno, host) = deleteFullPathRaw(full)
         if (errno != 0) throw IllegalStateException(describeErrno(errno, host))
-        invalidateStatsCacheForAncestors(PathUtils.parentOf(full))
+        invalidateCachesForFile(full)
+    }
+
+    /**
+     * Deletes a remote file via TeraBox's existing `opera=delete&async=2` API, then polls
+     * `/api/list` to confirm actual removal before invalidating caches or returning success.
+     */
+    override suspend fun deleteRemoteFileAndVerify(
+        fullPath: String,
+        maxPolls: Int,
+        initialDelayMs: Long
+    ): RemoteDeleteVerification = withContext(Dispatchers.IO) {
+        if (drive.readOnly) {
+            return@withContext RemoteDeleteVerification.Failed(
+                message = "TeraBox drive is Read-Only"
+            )
+        }
+        if (cookieHeader.isBlank()) {
+            return@withContext RemoteDeleteVerification.Failed(
+                errno = -6,
+                message = "TeraBox authentication expired — please re-login",
+                isAuthError = true
+            )
+        }
+        val normalized = normalizeFullRemotePath(fullPath)
+        val parentDir = normalizeRemoteDir(PathUtils.parentOf(normalized))
+        val fileName = PathUtils.nameOf(normalized)
+        if (fileName.isBlank()) {
+            return@withContext RemoteDeleteVerification.Failed(
+                errno = -7,
+                message = "Invalid remote file path: $normalized"
+            )
+        }
+
+        val (deleteErrno, deleteHost) = try {
+            deleteFullPathRaw(normalized)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val msg = e.message ?: "Network error during remote delete"
+            val authErr = msg.contains("re-login", ignoreCase = true) ||
+                msg.contains("cookie", ignoreCase = true) ||
+                msg.contains("errno -6", ignoreCase = true) ||
+                msg.contains("auth", ignoreCase = true)
+            BlackBoxLogger.logFileOp("REMOTE_DELETE_FAILED", normalized, msg)
+            return@withContext RemoteDeleteVerification.Failed(
+                message = msg,
+                isAuthError = authErr
+            )
+        }
+
+        if (deleteErrno != 0) {
+            val msg = describeErrno(deleteErrno, deleteHost)
+            BlackBoxLogger.logFileOp("REMOTE_DELETE_ERRNO", normalized, "errno=$deleteErrno $msg")
+            return@withContext RemoteDeleteVerification.Failed(
+                errno = deleteErrno,
+                message = msg,
+                isAuthError = isAuthErrno(deleteErrno)
+            )
+        }
+
+        // Because TeraBox delete uses async=2, verify actual disappearance through /api/list
+        var waitMs = initialDelayMs.coerceAtLeast(50L)
+        for (attempt in 0 until maxPolls.coerceAtLeast(1)) {
+            if (attempt > 0) delay(waitMs)
+            val (listErrno, remaining) = try {
+                findRemoteFile(parentDir, fileName)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return@withContext RemoteDeleteVerification.Failed(
+                    message = "Delete queued, but /api/list verification failed: ${e.message ?: "network error"}"
+                )
+            }
+            if (listErrno != 0) {
+                val msg = describeErrno(listErrno, resolvedHost)
+                return@withContext RemoteDeleteVerification.Failed(
+                    errno = listErrno,
+                    message = "Delete queued, but /api/list verification failed: $msg",
+                    isAuthError = isAuthErrno(listErrno)
+                )
+            }
+            if (remaining == null) {
+                invalidateCachesForFile(normalized)
+                BlackBoxLogger.logFileOp("REMOTE_DELETE_VERIFIED", normalized, "confirmed absent via /api/list (poll ${attempt + 1})")
+                return@withContext RemoteDeleteVerification.ConfirmedDeleted
+            }
+            waitMs = (waitMs * 2L).coerceAtMost(2_500L)
+        }
+        BlackBoxLogger.logFileOp("REMOTE_DELETE_UNCERTAIN", normalized, "still visible in /api/list after $maxPolls poll(s)")
+        RemoteDeleteVerification.StillPresent
     }
 
     override suspend fun testConnection(): ConnectionTestResult = withContext(Dispatchers.IO) {
@@ -2049,6 +2550,13 @@ class RemotePathConflictException(
     val remoteSize: Long,
     val localMd5: String = "",
     val remoteMd5: String = "",
-    message: String
+    val conflictInfo: RemoteConflictInfo = RemoteConflictInfo.classify(
+        remotePath = remotePath,
+        localSize = localSize,
+        remoteSize = remoteSize,
+        localMd5 = localMd5,
+        remoteMd5 = remoteMd5
+    ),
+    message: String = conflictInfo.toErrorMessage()
 ) : IllegalStateException(message)
 
