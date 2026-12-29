@@ -614,11 +614,11 @@ private fun TransferRowCard(
 
             Spacer(Modifier.height(10.dp))
 
-            if (status == TransferStatus.RUNNING || status == TransferStatus.QUEUED) {
+            if (status == TransferStatus.RUNNING || status == TransferStatus.QUEUED || (status.isWaiting && transfer.progressFraction > 0f)) {
                 GlowingProgressBar(
                     progress = transfer.progressFraction,
-                    startColor = glass.accentCyan,
-                    endColor = glass.accentMagenta
+                    startColor = if (status.isWaiting) glass.accentAmber else glass.accentCyan,
+                    endColor = if (status.isWaiting) glass.accentAmber else glass.accentMagenta
                 )
                 Spacer(Modifier.height(6.dp))
             }
@@ -701,13 +701,69 @@ private fun TransferRowCard(
                         }
                     }
                 }
-            } else if (transfer.errorMessage.isNotBlank() && status.isWaiting) {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = RemoteConflictInfo.stripMarker(transfer.errorMessage),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = glass.accentAmber
-                )
+            } else if (status.isWaiting) {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = glass.accentAmber.copy(alpha = if (glass.isDark) 0.14f else 0.10f),
+                    border = BorderStroke(1.dp, glass.accentAmber.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("waiting_banner_${transfer.id}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = status.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = glass.accentAmber
+                            )
+                            Text(
+                                text = "PAUSED • NOT FAILED",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = glass.textSecondary
+                            )
+                        }
+                        if (transfer.errorMessage.isNotBlank()) {
+                            Text(
+                                text = RemoteConflictInfo.stripMarker(transfer.errorMessage),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = glass.textPrimary
+                            )
+                        }
+                        val hint = when (status) {
+                            TransferStatus.WAITING_FOR_STAGING_SPACE ->
+                                "Free persistent storage or raise the SAF Staging Budget in Settings, then tap Retry."
+                            else ->
+                                "Grant seekable access or free staging storage for this file, then tap Retry."
+                        }
+                        Text(
+                            text = hint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = glass.textSecondary
+                        )
+                        OutlinedButton(
+                            onClick = onRetry,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("retry_waiting_${transfer.id}"),
+                            border = BorderStroke(1.dp, glass.accentAmber.copy(alpha = 0.7f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = glass.accentAmber)
+                        ) {
+                            Icon(Icons.Filled.Replay, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry Upload")
+                        }
+                    }
+                }
             } else if (transfer.errorMessage.isNotBlank() && status == TransferStatus.RUNNING) {
                 Spacer(Modifier.height(4.dp))
                 Text(

@@ -4,8 +4,12 @@ import android.app.Application
 import com.example.data.AirMountDatabase
 import com.example.data.PreferencesRepository
 import com.example.diagnostics.AppEventLogger
+import com.example.diagnostics.BlackBoxCategory
 import com.example.diagnostics.BlackBoxLogger
 import com.example.diagnostics.DeviceProfile
+import com.example.diagnostics.DiagnosticEventNames
+import com.example.diagnostics.DiagnosticOutcome
+import com.example.diagnostics.DiagnosticSeverity
 import com.example.diagnostics.DownloadSpeedLogger
 import com.example.diagnostics.EventCategory
 import com.example.diagnostics.EventLevel
@@ -83,9 +87,45 @@ class AirMountApp : Application() {
                 EventCategory.SYSTEM,
                 "App started: ${deviceProfile.summaryLine()} | ABI=$primaryAbi | freeRAM=${freeRamMb}MB freeDisk=${freeDiskGb}GB"
             )
+            BlackBoxLogger.logStructured(
+                eventName = DiagnosticEventNames.APP_PROCESS_STARTED,
+                severity = DiagnosticSeverity.INFO,
+                category = BlackBoxCategory.SYSTEM,
+                component = "APP_LIFECYCLE",
+                operation = "process_start",
+                outcome = DiagnosticOutcome.SUCCESS,
+                message = "Process started sdk=${android.os.Build.VERSION.SDK_INT} abi=$primaryAbi freeRam=${freeRamMb}MB freeDisk=${freeDiskGb}GB",
+                meta = mapOf(
+                    "sdk" to android.os.Build.VERSION.SDK_INT,
+                    "free_ram_mb" to freeRamMb,
+                    "free_disk_gb" to freeDiskGb,
+                    "tier" to deviceProfile.tier.name
+                )
+            )
             com.example.backup.ProfileBackupManager.cleanupInterruptedBackups(this@AirMountApp)
             runCatching {
                 val prefs = preferencesRepository.preferences.first()
+                BlackBoxLogger.applyConfig(
+                    enabled = prefs.diagLoggingEnabled,
+                    detailLevel = DiagnosticSeverity.fromStored(prefs.diagDetailLevel),
+                    retentionMb = prefs.diagMaxStorageMb
+                )
+                BlackBoxLogger.logStructured(
+                    eventName = DiagnosticEventNames.APP_CONFIGURATION_LOADED,
+                    severity = DiagnosticSeverity.INFO,
+                    category = BlackBoxCategory.SYSTEM,
+                    component = "APP_LIFECYCLE",
+                    operation = "load_config",
+                    outcome = DiagnosticOutcome.SUCCESS,
+                    message = "Config loaded: diagEnabled=${prefs.diagLoggingEnabled} level=${prefs.diagDetailLevel} maxMb=${prefs.diagMaxStorageMb}",
+                    meta = mapOf(
+                        "diag_enabled" to prefs.diagLoggingEnabled,
+                        "diag_level" to prefs.diagDetailLevel,
+                        "diag_max_mb" to prefs.diagMaxStorageMb,
+                        "max_concurrent_uploads" to prefs.maxConcurrentUploads,
+                        "auto_backup" to prefs.autoBackupEnabled
+                    )
+                )
                 val freq = com.example.backup.BackupFrequency.fromStored(prefs.autoBackupFrequency)
                 com.example.backup.BackupWorker.ensureScheduled(this@AirMountApp, prefs.autoBackupEnabled, freq)
                 if (prefs.autoBackupEnabled && prefs.nextBackupTimestampMs <= 0L) {
@@ -93,6 +133,17 @@ class AirMountApp : Application() {
                         com.example.backup.BackupWorker.computeNextEstimateMs(System.currentTimeMillis(), freq)
                     )
                 }
+            }.onFailure { err ->
+                BlackBoxLogger.logStructured(
+                    eventName = DiagnosticEventNames.APP_CONFIGURATION_SAVE_FAILED,
+                    severity = DiagnosticSeverity.WARN,
+                    category = BlackBoxCategory.SYSTEM,
+                    component = "APP_LIFECYCLE",
+                    operation = "load_config",
+                    outcome = DiagnosticOutcome.FAILURE,
+                    errorClass = err::class.java.simpleName,
+                    message = "Failed loading preferences: ${err::class.java.simpleName}"
+                )
             }
             AirMountDatabase.seedDefaultDriveIfEmpty(this@AirMountApp, database)
         }

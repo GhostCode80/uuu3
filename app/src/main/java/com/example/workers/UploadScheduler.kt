@@ -4,7 +4,11 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import com.example.data.FileLifecycleStage
 import com.example.diagnostics.AppEventLogger
+import com.example.diagnostics.BlackBoxCategory
 import com.example.diagnostics.BlackBoxLogger
+import com.example.diagnostics.DiagnosticEventNames
+import com.example.diagnostics.DiagnosticOutcome
+import com.example.diagnostics.DiagnosticSeverity
 import com.example.diagnostics.EventCategory
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -206,6 +210,19 @@ object UploadScheduler {
         val cap = (maxSlotsOverride ?: computeEffectiveConcurrencyLocked(nowMs)).coerceIn(MIN_CONCURRENCY, MAX_CONCURRENCY)
         if (activeSlotMap.size >= cap) {
             queuedSinceByFile.putIfAbsent(fileRowId, nowMs)
+            BlackBoxLogger.logStructured(
+                eventName = DiagnosticEventNames.UPLOAD_SLOT_DENIED,
+                severity = DiagnosticSeverity.DEBUG,
+                category = BlackBoxCategory.FILE_OP,
+                component = "UPLOAD_SCHEDULER",
+                operation = "try_acquire",
+                outcome = DiagnosticOutcome.BLOCKED,
+                reasonCode = "pool_full",
+                transferIdRaw = fileRowId,
+                torrentIdRaw = infoHash,
+                message = "Upload slot denied active=${activeSlotMap.size}/$cap waiters=${queuedSinceByFile.size}",
+                meta = mapOf("active" to activeSlotMap.size, "cap" to cap, "waiters" to queuedSinceByFile.size)
+            )
             return false
         }
         // Queue fairness: if another active waiter has waited > 60s and we have only 1 free slot left,
@@ -216,9 +233,23 @@ object UploadScheduler {
             activeSlotMap.size + 1 >= cap
         ) {
             queuedSinceByFile.putIfAbsent(fileRowId, nowMs)
+            BlackBoxLogger.logStructured(
+                eventName = DiagnosticEventNames.UPLOAD_FAIRNESS_ADJUSTMENT,
+                severity = DiagnosticSeverity.INFO,
+                category = BlackBoxCategory.FILE_OP,
+                component = "UPLOAD_SCHEDULER",
+                operation = "try_acquire",
+                outcome = DiagnosticOutcome.SKIPPED,
+                reasonCode = "fairness_oldest_waiter",
+                transferIdRaw = fileRowId,
+                torrentIdRaw = infoHash,
+                message = "Deferred slot for older waiter age=${(nowMs - oldestWaiter.value) / 1000L}s",
+                meta = mapOf("oldest_wait_ms" to (nowMs - oldestWaiter.value), "active" to activeSlotMap.size, "cap" to cap)
+            )
             return false
         }
-        queuedSinceByFile.remove(fileRowId)
+        val queuedSince = queuedSinceByFile.remove(fileRowId)
+        val waitMs = if (queuedSince != null) (nowMs - queuedSince).coerceAtLeast(0L) else 0L
         activeSlotMap[fileRowId] = ActiveUploadSlot(
             fileRowId = fileRowId,
             torrentId = torrentId,
@@ -226,6 +257,19 @@ object UploadScheduler {
             fileIndex = fileIndex,
             fileName = fileName,
             startedAtMs = nowMs
+        )
+        BlackBoxLogger.logStructured(
+            eventName = if (waitMs > 0L) DiagnosticEventNames.UPLOAD_QUEUE_WAIT_COMPLETED else DiagnosticEventNames.UPLOAD_SLOT_GRANTED,
+            severity = if (waitMs >= 30_000L) DiagnosticSeverity.WARN else DiagnosticSeverity.DEBUG,
+            category = BlackBoxCategory.FILE_OP,
+            component = "UPLOAD_SCHEDULER",
+            operation = "try_acquire",
+            outcome = DiagnosticOutcome.SUCCESS,
+            transferIdRaw = fileRowId,
+            torrentIdRaw = infoHash,
+            durationMs = waitMs,
+            message = "Upload slot granted active=${activeSlotMap.size}/$cap wait=${waitMs}ms",
+            meta = mapOf("active" to activeSlotMap.size, "cap" to cap, "wait_ms" to waitMs)
         )
         publishStateLocked(nowMs)
         return true
@@ -239,7 +283,21 @@ object UploadScheduler {
 
     @Synchronized
     fun release(fileRowId: String) {
-        if (activeSlotMap.remove(fileRowId) != null) {
+        val removed = activeSlotMap.remove(fileRowId)
+        if (removed != null) {
+            BlackBoxLogger.logStructured(
+                eventName = DiagnosticEventNames.UPLOAD_SLOT_RELEASED,
+                severity = DiagnosticSeverity.DEBUG,
+                category = BlackBoxCategory.FILE_OP,
+                component = "UPLOAD_SCHEDULER",
+                operation = "release",
+                outcome = DiagnosticOutcome.SUCCESS,
+                transferIdRaw = fileRowId,
+                torrentIdRaw = removed.infoHash,
+                durationMs = (System.currentTimeMillis() - removed.startedAtMs).coerceAtLeast(0L),
+                message = "Upload slot released remaining=${activeSlotMap.size}/$configuredMax",
+                meta = mapOf("active" to activeSlotMap.size, "cfg" to configuredMax)
+            )
             publishStateLocked()
         }
     }
@@ -822,6 +880,25 @@ object UploadScheduler {
                     "transfer_p95_ms" to telemetry.chunkTransfer.p95Ms,
                     "server_p95_ms" to telemetry.serverResponse.p95Ms,
                     "storage_p95_ms" to telemetry.storageRead.p95Ms,
+                    "timeout_rate" to telemetry.timeoutRate,
+                    "retry_rate" to telemetry.retryRate
+                )
+            )
+            BlackBoxLogger.logStructured(
+                eventName = DiagnosticEventNames.UPLOAD_CONCURRENCY_CHANGED,
+                severity = if (next < prev) DiagnosticSeverity.WARN else DiagnosticSeverity.INFO,
+                category = BlackBoxCategory.SYSTEM,
+                component = "UPLOAD_SCHEDULER",
+                operation = "concurrency_adjust",
+                outcome = DiagnosticOutcome.UPDATED,
+                reasonCode = reason,
+                previousState = "slots=$prev",
+                newState = "slots=$next",
+                message = "Concurrency $prev -> $next (cfg=$configuredMax) reason=$reason",
+                meta = mapOf(
+                    "prev_eff" to prev,
+                    "new_eff" to next,
+                    "cfg" to configuredMax,
                     "timeout_rate" to telemetry.timeoutRate,
                     "retry_rate" to telemetry.retryRate
                 )

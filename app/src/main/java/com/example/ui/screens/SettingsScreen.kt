@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Cloud
@@ -144,6 +145,11 @@ enum class SettingsCategory(
         title = "Backup & Restore",
         subtitle = "Export, restore, encryption & scheduled backups",
         icon = Icons.Filled.Backup
+    ),
+    DIAGNOSTICS_LOGGING(
+        title = "Diagnostics & Event Logging",
+        subtitle = "Structured logs, privacy redaction, retention & ZIP export",
+        icon = Icons.Filled.BugReport
     )
 }
 
@@ -216,6 +222,10 @@ fun SettingsScreen(
     onOpenSpeedSettings: () -> Unit = {},
     onOpenConnectionSettings: () -> Unit = {},
     onOpenBlackBoxLogs: () -> Unit = {},
+    onClearBlackBoxLogs: () -> Unit = {},
+    onDiagLoggingEnabledChange: (Boolean) -> Unit = {},
+    onDiagDetailLevelChange: (String) -> Unit = {},
+    onDiagMaxStorageMbChange: (Int) -> Unit = {},
     onSaveWatchdogSettings: (enabled: Boolean, minSpeedKbps: Int, checkIntervalSec: Int, pauseDurationSec: Int, gracePeriodSec: Int) -> Unit = { _, _, _, _, _ -> },
     uploadSchedulerState: UploadSchedulerState = UploadSchedulerState(),
     onMaxConcurrentUploadsChange: (Int) -> Unit = {},
@@ -223,6 +233,7 @@ fun SettingsScreen(
     onAutoReplaceIncompleteChange: (Boolean) -> Unit = {},
     onAutoVerifyIdenticalChange: (Boolean) -> Unit = {},
     onSafStagingBudgetMbChange: (Int) -> Unit = {},
+    safStagingSnapshot: com.example.protocol.StagingCapacitySnapshot = com.example.protocol.StagingCapacitySnapshot(),
     initialCategory: SettingsCategory? = null,
     onConsumeInitialCategory: () -> Unit = {},
     onOpenCloudDrives: () -> Unit = {},
@@ -402,6 +413,7 @@ fun SettingsScreen(
                             onAutoReplaceIncompleteChange = onAutoReplaceIncompleteChange,
                             onAutoVerifyIdenticalChange = onAutoVerifyIdenticalChange,
                             onSafStagingBudgetMbChange = onSafStagingBudgetMbChange,
+                            safStagingSnapshot = safStagingSnapshot,
                             onAutoUploadChange = onAutoUploadChange,
                             onRunAutoUploadNow = onRunAutoUploadNow,
                             onPickWatcherFolder = { watcherPicker.launch(null) },
@@ -440,6 +452,15 @@ fun SettingsScreen(
                         )
 
                         SettingsCategory.BACKUP_RESTORE -> backupRestoreContent(prefs = prefs)
+
+                        SettingsCategory.DIAGNOSTICS_LOGGING -> diagnosticsLoggingContent(
+                            prefs = prefs,
+                            onDiagLoggingEnabledChange = onDiagLoggingEnabledChange,
+                            onDiagDetailLevelChange = onDiagDetailLevelChange,
+                            onDiagMaxStorageMbChange = onDiagMaxStorageMbChange,
+                            onOpenBlackBoxLogs = onOpenBlackBoxLogs,
+                            onClearBlackBoxLogs = onClearBlackBoxLogs
+                        )
                     }
                 }
             }
@@ -534,6 +555,7 @@ private fun SettingsHubView(
                 } else {
                     "Manual"
                 }
+                SettingsCategory.DIAGNOSTICS_LOGGING -> if (prefs.diagLoggingEnabled) "${prefs.diagDetailLevel} • ${prefs.diagMaxStorageMb}MB" else "Paused"
             }
             val accent = when (cat) {
                 SettingsCategory.STORAGE -> glass.accentCyan
@@ -543,6 +565,7 @@ private fun SettingsHubView(
                 SettingsCategory.APPEARANCE -> glass.accentViolet
                 SettingsCategory.NOTIFICATIONS -> glass.accentAmber
                 SettingsCategory.BACKUP_RESTORE -> AirTeal
+                SettingsCategory.DIAGNOSTICS_LOGGING -> GlassCyan
             }
             item(key = "cat_${cat.name}") {
                 SettingsCategoryRow(
@@ -1136,6 +1159,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.cloudUploadContent(
     onAutoReplaceIncompleteChange: (Boolean) -> Unit,
     onAutoVerifyIdenticalChange: (Boolean) -> Unit,
     onSafStagingBudgetMbChange: (Int) -> Unit,
+    safStagingSnapshot: com.example.protocol.StagingCapacitySnapshot,
     onAutoUploadChange: (Boolean, String, String, Boolean) -> Unit,
     onRunAutoUploadNow: () -> Unit,
     onPickWatcherFolder: () -> Unit,
@@ -1266,26 +1290,36 @@ private fun androidx.compose.foundation.lazy.LazyListScope.cloudUploadContent(
                 HorizontalDivider()
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val budgetGb = prefs.safStagingBudgetMb / 1024
+                    val budgetBytes = prefs.safStagingBudgetMb.toLong() * 1024L * 1024L
+                    val freeBytes = safStagingSnapshot.availableFreeBytes
+                    val exceedsFree = freeBytes > 0L && (budgetBytes + safStagingSnapshot.reserveBytes) > freeBytes
                     Text(
-                        text = "SAF Staging Budget: ${budgetGb} GB",
+                        text = "SAF Staging Budget: ${budgetGb} GiB",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium
                     )
                     Text(
-                        text = "Max persistent space for staging non-seekable SAF files (32 MB safety reserve always kept; separate from 2 GB Torrent Sandbox).",
+                        text = "Used: ${com.example.protocol.SkipProgressGuard.formatStorageMb(safStagingSnapshot.usageBytes)} • Reserved: ${com.example.protocol.SkipProgressGuard.formatStorageMb(safStagingSnapshot.reservedBytes)} • Free: ${if (freeBytes > 0L) com.example.protocol.SkipProgressGuard.formatStorageMb(freeBytes) else "—"} (32 MiB safety reserve always kept; separate from 2 GiB Torrent Sandbox).",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (exceedsFree) {
+                        Text(
+                            text = "Note: Selected budget exceeds currently available persistent storage. Uploads will still never exceed free space minus the 32 MiB safety reserve.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AirAmber
+                        )
+                    }
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         listOf(
-                            1024 to "1 GB (Default)",
-                            2048 to "2 GB",
-                            4096 to "4 GB",
-                            6144 to "6 GB",
-                            8192 to "8 GB"
+                            1024 to "1 GiB (Default)",
+                            2048 to "2 GiB",
+                            4096 to "4 GiB",
+                            6144 to "6 GiB",
+                            8192 to "8 GiB"
                         ).forEach { (mb, label) ->
                             FilterChip(
                                 selected = prefs.safStagingBudgetMb == mb,
@@ -1604,7 +1638,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.backgroundRecoveryCon
                     )
                 }
                 Text(
-                    text = "Exempting Galii Air Driw from Android battery optimization and enabling Auto-Start prevents OEM task killers from stopping active downloads, TeraBox uploads, and PC Remote Control.",
+                    text = "Adjusting Android battery settings and Auto-Start can reduce background interruptions for downloads, TeraBox uploads, and PC Remote Control. Android Doze, system quotas, and OEM task killers may still apply; WorkManager and .fastresume handle recovery.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

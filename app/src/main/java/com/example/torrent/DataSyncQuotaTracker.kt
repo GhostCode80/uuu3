@@ -164,6 +164,17 @@ object DataSyncQuotaTracker {
             lastLaunchRejectionReason = reason.take(180)
             persistLocked()
         }
+        com.example.diagnostics.BlackBoxLogger.logStructured(
+            eventName = com.example.diagnostics.DiagnosticEventNames.FGS_START_REJECTED,
+            severity = com.example.diagnostics.DiagnosticSeverity.WARN,
+            category = com.example.diagnostics.BlackBoxCategory.SYSTEM,
+            component = component.label,
+            operation = "start_fgs",
+            outcome = com.example.diagnostics.DiagnosticOutcome.BLOCKED,
+            reasonCode = "os_rejected",
+            message = "FGS start rejected for ${component.label}",
+            meta = mapOf("reason" to reason.take(140))
+        )
     }
 
     /**
@@ -171,7 +182,7 @@ object DataSyncQuotaTracker {
      * timeout-confirmed even if the tracked wall-clock duration was below 6 hours.
      */
     fun onTimeoutReceived(nowMs: Long = System.currentTimeMillis()): DataSyncQuotaSnapshot {
-        synchronized(lock) {
+        val snap = synchronized(lock) {
             lastTimeoutMs = nowMs
             osTimeoutObserved = true
             val start = activeStarts.remove(DataSyncComponent.TORRENT_ENGINE)
@@ -180,8 +191,20 @@ object DataSyncQuotaTracker {
             }
             pruneLocked(nowMs)
             persistLocked()
-            return snapshotLocked(nowMs)
+            snapshotLocked(nowMs)
         }
+        com.example.diagnostics.BlackBoxLogger.logStructured(
+            eventName = com.example.diagnostics.DiagnosticEventNames.FGS_TIMEOUT_OBSERVED,
+            severity = com.example.diagnostics.DiagnosticSeverity.WARN,
+            category = com.example.diagnostics.BlackBoxCategory.SYSTEM,
+            component = "TorrentCloudService",
+            operation = "os_on_timeout",
+            outcome = com.example.diagnostics.DiagnosticOutcome.PAUSED,
+            reasonCode = "os_timeout_callback",
+            message = "Authoritative OS onTimeout received estUsed=${formatDurationCompact(snap.usedSharedMs)}",
+            meta = mapOf("est_used_ms" to snap.usedSharedMs, "estimated_only" to true, "os_timeout_observed" to true)
+        )
+        return snap
     }
 
     fun lastTimeoutTimestampMs(): Long = lastTimeoutMs

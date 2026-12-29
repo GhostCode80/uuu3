@@ -99,6 +99,18 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val incomingMagnet = intent?.dataString?.takeIf { it.startsWith("magnet:", ignoreCase = true) }
         val tapToResume = intent?.getBooleanExtra(com.example.torrent.BootRecoveryPolicy.EXTRA_TAP_TO_RESUME, false) == true
+        if (incomingMagnet != null) {
+            com.example.diagnostics.AppEventLogger.info(
+                com.example.diagnostics.EventCategory.UI_ACTION,
+                "App launched via incoming magnet intent"
+            )
+        }
+        if (tapToResume) {
+            com.example.diagnostics.AppEventLogger.info(
+                com.example.diagnostics.EventCategory.UI_ACTION,
+                "App launched via tap-to-resume intent"
+            )
+        }
         setContent {
             val prefs by viewModel.preferences.collectAsStateWithLifecycle()
             AirMountTheme(themeMode = prefs.themeMode) {
@@ -160,6 +172,7 @@ private fun AirMountRoot(
     val progressByTorrentId by viewModel.progressByTorrentId.collectAsStateWithLifecycle()
     val dashboardProgress by viewModel.dashboardProgress.collectAsStateWithLifecycle()
     val freeInternalBytes by viewModel.freeInternalBytes.collectAsStateWithLifecycle()
+    val safStagingSnapshot by viewModel.safStagingSnapshot.collectAsStateWithLifecycle()
     val blackBoxEvents by viewModel.blackBoxEvents.collectAsStateWithLifecycle()
     val diagnosticsReport by viewModel.diagnosticsReport.collectAsStateWithLifecycle()
     val diagnosticsAnalyzing by viewModel.diagnosticsAnalyzing.collectAsStateWithLifecycle()
@@ -185,7 +198,12 @@ private fun AirMountRoot(
         }
     }
 
-    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        com.example.diagnostics.AppEventLogger.info(
+            com.example.diagnostics.EventCategory.UI_ACTION,
+            "POST_NOTIFICATIONS permission result: granted=$granted"
+        )
+    }
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -482,6 +500,7 @@ private fun AirMountRoot(
                             activeEngineProfile = activeEngineProfile,
                             snapshot = liveSnapshot,
                             freeInternalBytes = freeInternalBytes,
+                            safStagingSnapshot = safStagingSnapshot,
                             onOpenStorageSettings = {
                                 settingsInitialCategory = SettingsCategory.STORAGE
                                 viewModel.selectTab(AppTab.SETTINGS)
@@ -572,6 +591,10 @@ private fun AirMountRoot(
                         onOpenSpeedSettings = { showSpeedSettingsDialog = true },
                         onOpenConnectionSettings = { showConnectionSettingsDialog = true },
                         onOpenBlackBoxLogs = { viewModel.selectTab(AppTab.DIAGNOSTICS) },
+                        onClearBlackBoxLogs = { viewModel.clearBlackBoxLogs() },
+                        onDiagLoggingEnabledChange = { viewModel.updateDiagLoggingEnabled(it) },
+                        onDiagDetailLevelChange = { viewModel.updateDiagDetailLevel(it) },
+                        onDiagMaxStorageMbChange = { viewModel.updateDiagMaxStorageMb(it) },
                         onSaveWatchdogSettings = { en, minKb, checkS, pauseS, graceS ->
                             viewModel.saveWatchdogSettings(en, minKb, checkS, pauseS, graceS)
                         },
@@ -581,6 +604,7 @@ private fun AirMountRoot(
                         onAutoReplaceIncompleteChange = { viewModel.updateAutoReplaceIncompleteUploads(it) },
                         onAutoVerifyIdenticalChange = { viewModel.updateAutoVerifyIdenticalRemoteFiles(it) },
                         onSafStagingBudgetMbChange = { viewModel.updateSafStagingBudgetMb(it) },
+                        safStagingSnapshot = safStagingSnapshot,
                         initialCategory = settingsInitialCategory,
                         onConsumeInitialCategory = { settingsInitialCategory = null },
                         onOpenCloudDrives = {

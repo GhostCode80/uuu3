@@ -4,6 +4,9 @@ import com.example.data.ConnectionTestResult
 import com.example.data.DriveEntity
 import com.example.data.RemoteFile
 import com.example.data.StorageQuota
+import com.example.diagnostics.BlackBoxCategory
+import com.example.diagnostics.BlackBoxLevel
+import com.example.diagnostics.BlackBoxLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
@@ -290,6 +293,15 @@ class WebDavDriveClient(
             val items = list("/")
             val quota = getStorageInfo()
             val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            val isPlainHttp = !drive.useTls || drive.hostUrl.trim().startsWith("http://", ignoreCase = true)
+            BlackBoxLogger.log(
+                level = if (isPlainHttp) BlackBoxLevel.WARN else BlackBoxLevel.INFO,
+                category = BlackBoxCategory.CLOUD_API,
+                subsystem = "WEBDAV",
+                state = if (isPlainHttp) "TEST_OK_UNENCRYPTED" else "TEST_OK",
+                message = "WEBDAV_TEST_OK letter=${drive.normalizedLetter} items=${items.size} tls=${!isPlainHttp} latency_ms=$elapsed",
+                meta = mapOf("items" to items.size, "tls" to !isPlainHttp, "latency_ms" to elapsed)
+            )
             ConnectionTestResult(
                 success = true,
                 message = "WebDAV connected (${items.size} root items)",
@@ -302,10 +314,19 @@ class WebDavDriveClient(
             } else {
                 e.message ?: "Unable to connect to WebDAV server"
             }
+            val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            BlackBoxLogger.log(
+                level = BlackBoxLevel.WARN,
+                category = BlackBoxCategory.CLOUD_API,
+                subsystem = "WEBDAV",
+                state = "TEST_FAILED",
+                message = "WEBDAV_TEST_FAIL letter=${drive.normalizedLetter} err=${e::class.java.simpleName} latency_ms=$elapsed",
+                meta = mapOf("error_class" to e::class.java.simpleName, "latency_ms" to elapsed)
+            )
             ConnectionTestResult(
                 success = false,
                 message = msg,
-                latencyMs = System.currentTimeMillis() - start
+                latencyMs = elapsed
             )
         }
     }

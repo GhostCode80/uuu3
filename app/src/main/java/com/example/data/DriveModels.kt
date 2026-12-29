@@ -675,7 +675,11 @@ data class AppPreferences(
     val lastSafBackupFileName: String = "",
     val lastSafBackupVerified: Boolean = false,
     val nextBackupTimestampMs: Long = 0L,
-    val lastRestoreResult: String = ""
+    val lastRestoreResult: String = "",
+    // Diagnostics & Event Logging (DataStore only — zero Room schema changes)
+    val diagLoggingEnabled: Boolean = true,
+    val diagDetailLevel: String = "INFO",
+    val diagMaxStorageMb: Int = 15
 ) {
     val hasRemoteServerPin: Boolean
         get() = remoteServerPinHash.isNotBlank() && remoteServerPinSalt.isNotBlank()

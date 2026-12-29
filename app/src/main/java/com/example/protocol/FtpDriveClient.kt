@@ -4,6 +4,9 @@ import com.example.data.ConnectionTestResult
 import com.example.data.DriveEntity
 import com.example.data.RemoteFile
 import com.example.data.StorageQuota
+import com.example.diagnostics.BlackBoxCategory
+import com.example.diagnostics.BlackBoxLevel
+import com.example.diagnostics.BlackBoxLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
@@ -259,16 +262,33 @@ class FtpDriveClient(
         runCatching {
             val count = list("/").size
             val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            BlackBoxLogger.log(
+                level = BlackBoxLevel.WARN,
+                category = BlackBoxCategory.CLOUD_API,
+                subsystem = "FTP",
+                state = "TEST_OK_UNENCRYPTED",
+                message = "FTP_TEST_OK letter=${drive.normalizedLetter} items=$count tls=false latency_ms=$elapsed",
+                meta = mapOf("items" to count, "tls" to false, "latency_ms" to elapsed)
+            )
             ConnectionTestResult(
                 success = true,
                 message = "FTP connected ($count items in root)",
                 latencyMs = elapsed
             )
         }.getOrElse { e ->
+            val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            BlackBoxLogger.log(
+                level = BlackBoxLevel.WARN,
+                category = BlackBoxCategory.CLOUD_API,
+                subsystem = "FTP",
+                state = "TEST_FAILED",
+                message = "FTP_TEST_FAIL letter=${drive.normalizedLetter} err=${e::class.java.simpleName} latency_ms=$elapsed",
+                meta = mapOf("error_class" to e::class.java.simpleName, "latency_ms" to elapsed)
+            )
             ConnectionTestResult(
                 success = false,
                 message = e.message ?: "Unable to connect to FTP server",
-                latencyMs = System.currentTimeMillis() - start
+                latencyMs = elapsed
             )
         }
     }

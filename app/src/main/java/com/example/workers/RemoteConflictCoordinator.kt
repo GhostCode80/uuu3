@@ -844,6 +844,19 @@ class RemoteConflictCoordinator(
                                     freedBytes = outcome.freedBytes.coerceAtLeast(0L)
                                     cleanupLabel = "DELETED"
                                     onSandboxSpaceReclaimed(freedBytes)
+                                    BlackBoxLogger.recordSeparatedBytes(sandboxBytesDeleted = freedBytes)
+                                    BlackBoxLogger.logStructured(
+                                        eventName = com.example.diagnostics.DiagnosticEventNames.SAFE_DELETE_COMPLETED,
+                                        severity = com.example.diagnostics.DiagnosticSeverity.INFO,
+                                        category = com.example.diagnostics.BlackBoxCategory.FILE_OP,
+                                        component = "CONFLICT_COORD",
+                                        operation = "safe_delete_sandbox",
+                                        outcome = com.example.diagnostics.DiagnosticOutcome.SUCCESS,
+                                        reasonCode = trigger.tag,
+                                        transferIdRaw = transferId,
+                                        safeMessage = "Sandbox file safely deleted after remote verification (freed=${freedBytes}B)",
+                                        metadata = mapOf("freed_bytes" to freedBytes, "trigger" to trigger.tag)
+                                    )
                                     AppEventLogger.info(
                                         EventCategory.SAFE_DELETE,
                                         "IDENTICAL_REMOTE_SANDBOX_DELETE_COMPLETED taskId=$transferId freedBytes=$freedBytes trigger=${trigger.tag}"
@@ -858,6 +871,18 @@ class RemoteConflictCoordinator(
                                 is SandboxCleanupOutcome.Failed -> {
                                     cleanupFailed = true
                                     cleanupLabel = "FAILED"
+                                    BlackBoxLogger.logStructured(
+                                        eventName = com.example.diagnostics.DiagnosticEventNames.SAFE_DELETE_FAILED,
+                                        severity = com.example.diagnostics.DiagnosticSeverity.WARN,
+                                        category = com.example.diagnostics.BlackBoxCategory.FILE_OP,
+                                        component = "CONFLICT_COORD",
+                                        operation = "safe_delete_sandbox",
+                                        outcome = com.example.diagnostics.DiagnosticOutcome.FAILURE,
+                                        reasonCode = "cleanup_failed",
+                                        transferIdRaw = transferId,
+                                        safeMessage = "Sandbox safe delete failed: ${com.example.diagnostics.DiagnosticRedactor.redact(outcome.reason)}",
+                                        metadata = mapOf("trigger" to trigger.tag)
+                                    )
                                     AppEventLogger.warn(
                                         EventCategory.SAFE_DELETE,
                                         "IDENTICAL_REMOTE_SANDBOX_DELETE_FAILED taskId=$transferId reason=${outcome.reason} trigger=${trigger.tag}"
@@ -870,6 +895,18 @@ class RemoteConflictCoordinator(
                         onTaskVerifiedExternally(ctx.torrent.id, ctx.torrent.infoHash.lowercase(), ctx.file.fileIndex)
                     } else {
                         cleanupLabel = "LOCAL_VAULT_PRESERVED"
+                        BlackBoxLogger.logStructured(
+                            eventName = com.example.diagnostics.DiagnosticEventNames.LOCAL_VAULT_PROTECTED,
+                            severity = com.example.diagnostics.DiagnosticSeverity.INFO,
+                            category = com.example.diagnostics.BlackBoxCategory.FILE_OP,
+                            component = "CONFLICT_COORD",
+                            operation = "protect_source",
+                            outcome = com.example.diagnostics.DiagnosticOutcome.SKIPPED,
+                            reasonCode = ctx.sourceType.tag,
+                            transferIdRaw = transferId,
+                            safeMessage = "Local Vault / non-sandbox source preserved untouched",
+                            metadata = mapOf("source_type" to ctx.sourceType.tag, "trigger" to trigger.tag)
+                        )
                         AppEventLogger.info(
                             EventCategory.REMOTE_VERIFY,
                             "IDENTICAL_REMOTE_LOCAL_VAULT_COMPLETED taskId=$transferId source=${ctx.sourceType.tag} path=${ctx.remotePath} trigger=${trigger.tag}"

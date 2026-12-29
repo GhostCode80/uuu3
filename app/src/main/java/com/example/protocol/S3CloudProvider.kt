@@ -5,6 +5,9 @@ import com.example.data.DriveEntity
 import com.example.data.DriveProtocol
 import com.example.data.RemoteFile
 import com.example.data.StorageQuota
+import com.example.diagnostics.BlackBoxCategory
+import com.example.diagnostics.BlackBoxLevel
+import com.example.diagnostics.BlackBoxLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -245,9 +248,28 @@ class S3CloudProvider(
         val start = System.currentTimeMillis()
         runCatching {
             val count = list("/").size
-            ConnectionTestResult(true, "S3 connected ($count objects)", (System.currentTimeMillis() - start).coerceAtLeast(1L))
+            val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            val isPlainHttp = !drive.useTls || drive.hostUrl.trim().startsWith("http://", ignoreCase = true)
+            BlackBoxLogger.log(
+                level = if (isPlainHttp) BlackBoxLevel.WARN else BlackBoxLevel.INFO,
+                category = BlackBoxCategory.CLOUD_API,
+                subsystem = "S3",
+                state = if (isPlainHttp) "TEST_OK_UNENCRYPTED" else "TEST_OK",
+                message = "S3_TEST_OK letter=${drive.normalizedLetter} items=$count tls=${!isPlainHttp} latency_ms=$elapsed",
+                meta = mapOf("items" to count, "tls" to !isPlainHttp, "latency_ms" to elapsed)
+            )
+            ConnectionTestResult(true, "S3 connected ($count objects)", elapsed)
         }.getOrElse {
-            ConnectionTestResult(false, it.message ?: "S3 connection failed", System.currentTimeMillis() - start)
+            val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            BlackBoxLogger.log(
+                level = BlackBoxLevel.WARN,
+                category = BlackBoxCategory.CLOUD_API,
+                subsystem = "S3",
+                state = "TEST_FAILED",
+                message = "S3_TEST_FAIL letter=${drive.normalizedLetter} err=${it::class.java.simpleName} latency_ms=$elapsed",
+                meta = mapOf("error_class" to it::class.java.simpleName, "latency_ms" to elapsed)
+            )
+            ConnectionTestResult(false, it.message ?: "S3 connection failed", elapsed)
         }
     }
 }

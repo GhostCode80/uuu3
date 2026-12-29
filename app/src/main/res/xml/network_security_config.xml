@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        Base policy preserves cleartext HTTP strictly for user-configured LAN Remote Control
+        endpoints and arbitrary self-hosted HTTP/IP WebDAV, S3, or HTTP Index drives (Android
+        NSC cannot express arbitrary RFC-1918 IP ranges or user ports without breaking them).
+        Users receive an explicit in-app warning when configuring unencrypted HTTP or FTP drives.
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <!-- Enforce HTTPS-only (no plaintext HTTP downgrade) for all built-in TeraBox domains. -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">1024terabox.com</domain>
+        <domain includeSubdomains="true">terabox.com</domain>
+        <domain includeSubdomains="true">1024tera.com</domain>
+        <domain includeSubdomains="true">terabox.app</domain>
+        <domain includeSubdomains="true">teraboxapp.com</domain>
+        <domain includeSubdomains="true">freeterabox.com</domain>
+        <domain includeSubdomains="true">nephobox.com</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
+</network-security-config>

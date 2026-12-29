@@ -4,6 +4,9 @@ import com.example.data.ConnectionTestResult
 import com.example.data.DriveEntity
 import com.example.data.RemoteFile
 import com.example.data.StorageQuota
+import com.example.diagnostics.BlackBoxCategory
+import com.example.diagnostics.BlackBoxLevel
+import com.example.diagnostics.BlackBoxLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -145,9 +148,27 @@ class HttpIndexDriveClient(
         runCatching {
             val items = list("/")
             val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            val isHttps = drive.hostUrl.trim().startsWith("https://", ignoreCase = true)
+            BlackBoxLogger.log(
+                level = if (isHttps) BlackBoxLevel.INFO else BlackBoxLevel.WARN,
+                category = BlackBoxCategory.CLOUD_API,
+                subsystem = "HTTP_INDEX",
+                state = if (isHttps) "TEST_OK" else "TEST_OK_UNENCRYPTED",
+                message = "HTTP_INDEX_TEST_OK letter=${drive.normalizedLetter} items=${items.size} tls=$isHttps latency_ms=$elapsed",
+                meta = mapOf("items" to items.size, "tls" to isHttps, "latency_ms" to elapsed)
+            )
             ConnectionTestResult(true, "HTTP index ready (${items.size} entries)", elapsed)
         }.getOrElse { e ->
-            ConnectionTestResult(false, e.message ?: "Unable to reach HTTP index", System.currentTimeMillis() - start)
+            val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            BlackBoxLogger.log(
+                level = BlackBoxLevel.WARN,
+                category = BlackBoxCategory.CLOUD_API,
+                subsystem = "HTTP_INDEX",
+                state = "TEST_FAILED",
+                message = "HTTP_INDEX_TEST_FAIL letter=${drive.normalizedLetter} err=${e::class.java.simpleName} latency_ms=$elapsed",
+                meta = mapOf("error_class" to e::class.java.simpleName, "latency_ms" to elapsed)
+            )
+            ConnectionTestResult(false, e.message ?: "Unable to reach HTTP index", elapsed)
         }
     }
 }

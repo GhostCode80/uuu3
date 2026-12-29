@@ -139,6 +139,9 @@ class PreferencesRepository(private val context: Context) {
         val LAST_SAF_BACKUP_VERIFIED = booleanPreferencesKey("last_saf_backup_verified")
         val NEXT_BACKUP_TS_MS = androidx.datastore.preferences.core.longPreferencesKey("next_backup_ts_ms")
         val LAST_RESTORE_RESULT = stringPreferencesKey("last_restore_result")
+        val DIAG_LOGGING_ENABLED = booleanPreferencesKey("diag_logging_enabled")
+        val DIAG_DETAIL_LEVEL = stringPreferencesKey("diag_detail_level")
+        val DIAG_MAX_STORAGE_MB = intPreferencesKey("diag_max_storage_mb")
     }
 
     val preferences: Flow<AppPreferences> = context.airMountPrefs.data.map { prefs ->
@@ -271,7 +274,10 @@ class PreferencesRepository(private val context: Context) {
             lastSafBackupFileName = prefs[Keys.LAST_SAF_BACKUP_FILE_NAME] ?: "",
             lastSafBackupVerified = prefs[Keys.LAST_SAF_BACKUP_VERIFIED] ?: false,
             nextBackupTimestampMs = prefs[Keys.NEXT_BACKUP_TS_MS] ?: 0L,
-            lastRestoreResult = prefs[Keys.LAST_RESTORE_RESULT] ?: ""
+            lastRestoreResult = prefs[Keys.LAST_RESTORE_RESULT] ?: "",
+            diagLoggingEnabled = prefs[Keys.DIAG_LOGGING_ENABLED] ?: true,
+            diagDetailLevel = prefs[Keys.DIAG_DETAIL_LEVEL] ?: "INFO",
+            diagMaxStorageMb = (prefs[Keys.DIAG_MAX_STORAGE_MB] ?: 15).coerceIn(15, 50)
         )
     }
 
@@ -747,6 +753,30 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setLastRestoreResult(status: String) {
         context.airMountPrefs.edit {
             it[Keys.LAST_RESTORE_RESULT] = status
+        }
+    }
+
+    suspend fun setDiagLoggingEnabled(enabled: Boolean) {
+        context.airMountPrefs.edit {
+            it[Keys.DIAG_LOGGING_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setDiagDetailLevel(level: String) {
+        val normalized = com.example.diagnostics.DiagnosticSeverity.fromStored(level).name
+        context.airMountPrefs.edit {
+            it[Keys.DIAG_DETAIL_LEVEL] = normalized
+        }
+    }
+
+    suspend fun setDiagMaxStorageMb(mb: Int) {
+        val normalized = when {
+            mb >= 50 -> 50
+            mb >= 30 -> 30
+            else -> 15
+        }
+        context.airMountPrefs.edit {
+            it[Keys.DIAG_MAX_STORAGE_MB] = normalized
         }
     }
 }

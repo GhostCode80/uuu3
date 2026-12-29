@@ -37,6 +37,11 @@ enum class EventCategory(val label: String) {
     REMOTE_VERIFY("REMOTE_VERIFY"),
     SAFE_DELETE("SAFE_DELETE"),
     CLOUD("Cloud"),
+    SAF_STAGING("SAF_STAGING"),
+    CHECKPOINT("CHECKPOINT"),
+    BACKUP("BACKUP"),
+    NETWORK("NETWORK"),
+    UI_ACTION("UI_ACTION"),
     CRASH("Crash"),
     EXIT("Exit")
 }

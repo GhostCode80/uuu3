@@ -443,6 +443,38 @@ fun AddEditDriveSheet(
                             }
                         }
                     }
+                    val trimmedHost = hostUrl.trim()
+                    val isUnencryptedConnection = protocol == DriveProtocol.FTP ||
+                        protocol == DriveProtocol.HTTP_INDEX ||
+                        (protocol == DriveProtocol.WEBDAV && !useTls) ||
+                        trimmedHost.startsWith("http://", ignoreCase = true)
+                    if (isUnencryptedConnection) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("unencrypted_connection_warning")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Icon(
+                                    Icons.Filled.ErrorOutline,
+                                    contentDescription = "Unencrypted connection warning",
+                                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Unencrypted connection: HTTP and plain FTP transmit credentials and file data without encryption. Use HTTPS, FTPS, or SFTP whenever supported. Keep plaintext connections to trusted local LAN hosts.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

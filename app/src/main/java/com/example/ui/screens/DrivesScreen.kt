@@ -196,7 +196,7 @@ fun DrivesScreen(
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
-                                            "Allow unrestricted battery and Phone Master Auto-Start so uploads stay alive 24/7 & survive reboots.",
+                                            "Open Android battery settings or Auto-Start to reduce background interruptions. Doze, OS limits, and OEM task killers may still pause jobs; WorkManager and checkpoints handle recovery.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )

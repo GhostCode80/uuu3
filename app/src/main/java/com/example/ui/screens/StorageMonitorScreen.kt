@@ -74,6 +74,7 @@ fun StorageMonitorScreen(
     activeEngineProfile: TorrentEngineProfile,
     snapshot: SandboxStorageSnapshot,
     freeInternalBytes: Long,
+    safStagingSnapshot: com.example.protocol.StagingCapacitySnapshot = com.example.protocol.StagingCapacitySnapshot(),
     onOpenStorageSettings: () -> Unit,
     onOpenNotifications: () -> Unit,
     modifier: Modifier = Modifier
@@ -301,6 +302,76 @@ fun StorageMonitorScreen(
                             Spacer(Modifier.width(8.dp))
                             Text("Configure in Storage Management")
                         }
+                    }
+                }
+            }
+
+            // Independent SAF Non-Seekable Upload Staging Card
+            item {
+                val stUsed = safStagingSnapshot.usageBytes
+                val stBudget = safStagingSnapshot.budgetBytes.coerceAtLeast(com.example.protocol.NonSeekableSafStager.DEFAULT_MAX_TOTAL_STAGING_BYTES)
+                val stRatio = ((stUsed + safStagingSnapshot.unwrittenReservedBytes).toDouble() / stBudget.toDouble()).toFloat().coerceIn(0f, 1f)
+                val stColor = when {
+                    stRatio >= 0.9f -> AirRed
+                    stRatio >= 0.7f -> AirAmber
+                    else -> glass.accentViolet
+                }
+                LiquidGlassCard(
+                    accentGlow = stColor,
+                    modifier = Modifier.fillMaxWidth().testTag("saf_staging_monitor_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(
+                                    text = "SAF STAGING STORAGE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = glass.textSecondary
+                                )
+                                Text(
+                                    text = "${com.example.protocol.SkipProgressGuard.formatStorageMb(stUsed)} / ${com.example.protocol.SkipProgressGuard.formatStorageMb(stBudget)}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = glass.textPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            PillBadge(
+                                text = "SEPARATE",
+                                containerColor = glass.accentViolet.copy(alpha = 0.16f),
+                                contentColor = glass.accentViolet
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { stRatio },
+                            color = stColor,
+                            trackColor = glass.trackBg,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                        ComparisonRow(
+                            label = "Active Reserved / Peak",
+                            badge = "LIVE",
+                            value = "${com.example.protocol.SkipProgressGuard.formatStorageMb(safStagingSnapshot.reservedBytes)} / ${com.example.protocol.SkipProgressGuard.formatStorageMb(safStagingSnapshot.peakReservedBytes)}"
+                        )
+                        ComparisonRow(
+                            label = "Mandatory Safety Reserve",
+                            badge = "SYSTEM",
+                            value = com.example.protocol.SkipProgressGuard.formatStorageMb(safStagingSnapshot.reserveBytes)
+                        )
+                        Text(
+                            text = "Persistent staging in filesDir/saf_upload_stage for non-seekable SAF files. Independent of the Torrent Sandbox limit; never uses cacheDir.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = glass.textSecondary
+                        )
                     }
                 }
             }

@@ -18,7 +18,12 @@ import com.example.data.TransferEntity
 import com.example.data.TransferStatus
 import com.example.data.UploadCheckpointEntity
 import com.example.diagnostics.AppEventLogger
+import com.example.diagnostics.BlackBoxCategory
 import com.example.diagnostics.BlackBoxLogger
+import com.example.diagnostics.DiagnosticEventNames
+import com.example.diagnostics.DiagnosticOutcome
+import com.example.diagnostics.DiagnosticSchema
+import com.example.diagnostics.DiagnosticSeverity
 import com.example.diagnostics.EventCategory
 import com.example.protocol.DriveClientFactory
 import com.example.protocol.PathUtils
@@ -198,6 +203,18 @@ object ProfileBackupManager {
         var deleted = 0
         toDelete.forEach {
             if (runCatching { it.file.delete() }.getOrDefault(false)) deleted++
+        }
+        if (deleted > 0) {
+            BlackBoxLogger.logStructured(
+                eventName = DiagnosticEventNames.BACKUP_RETENTION_PRUNED,
+                severity = DiagnosticSeverity.INFO,
+                category = BlackBoxCategory.SYSTEM,
+                component = "BACKUP_MANAGER",
+                operation = "prune",
+                outcome = DiagnosticOutcome.SUCCESS,
+                message = "Pruned $deleted old backup(s), kept $keep",
+                meta = mapOf("deleted" to deleted, "max_retained" to keep)
+            )
         }
         return deleted
     }
@@ -654,6 +671,13 @@ object ProfileBackupManager {
                         val tail = runCatching { eventFile.readLines().takeLast(300).joinToString("\n") }.getOrDefault("")
                         addBytes("diagnostics/app_events.log", BlackBoxLogger.redactSecrets(tail).toByteArray(Charsets.UTF_8))
                     }
+                    val schemaMeta = JSONObject().apply {
+                        put("event_schema_version", DiagnosticSchema.EVENT_SCHEMA_VERSION)
+                        put("bundle_schema_version", DiagnosticSchema.BUNDLE_SCHEMA_VERSION)
+                        put("room_schema_version", DiagnosticSchema.ROOM_SCHEMA_VERSION)
+                        put("redacted", true)
+                    }
+                    addBytes("diagnostics/event_schema.json", schemaMeta.toString(2).toByteArray(Charsets.UTF_8))
                     categoriesIncluded.add(BackupCategory.DIAGNOSTICS.name)
                 }
 
@@ -744,6 +768,25 @@ object ProfileBackupManager {
                         )
                     )
                 }
+                BlackBoxLogger.logStructured(
+                    eventName = DiagnosticEventNames.BACKUP_COMPLETED,
+                    severity = DiagnosticSeverity.INFO,
+                    category = BlackBoxCategory.SYSTEM,
+                    component = "BACKUP_MANAGER",
+                    operation = "export",
+                    outcome = DiagnosticOutcome.SUCCESS,
+                    durationMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L),
+                    message = "Backup verified trigger=${options.trigger.name} bytes=${effectiveTarget.length()} torrents=${torrents.size}",
+                    meta = mapOf(
+                        "trigger" to options.trigger.name,
+                        "bytes" to effectiveTarget.length(),
+                        "torrents" to torrents.size,
+                        "drives" to drives.size,
+                        "encrypted" to manifest.encryptedCredentials,
+                        "includes_diagnostics" to options.includeDiagnostics,
+                        "event_schema_version" to DiagnosticSchema.EVENT_SCHEMA_VERSION
+                    )
+                )
                 AppEventLogger.info(
                     EventCategory.SYSTEM,
                     "Profile backup verified (${options.trigger.name}): ${effectiveTarget.name} (${effectiveTarget.length()}B, torrents=${torrents.size}, encrypted=${manifest.encryptedCredentials})"
@@ -779,6 +822,17 @@ object ProfileBackupManager {
                     )
                 )
             }
+            BlackBoxLogger.logStructured(
+                eventName = DiagnosticEventNames.BACKUP_INTERRUPTED,
+                severity = DiagnosticSeverity.INFO,
+                category = BlackBoxCategory.SYSTEM,
+                component = "BACKUP_MANAGER",
+                operation = "export",
+                outcome = DiagnosticOutcome.CANCELLED,
+                reasonCode = "cancellation_exception",
+                durationMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L),
+                message = "Backup interrupted trigger=${options.trigger.name}"
+            )
             AppEventLogger.warn(EventCategory.SYSTEM, "Profile backup interrupted (${options.trigger.name}) — staging cleaned")
             throw ce
         } catch (e: Exception) {
@@ -801,6 +855,17 @@ object ProfileBackupManager {
                     )
                 )
             }
+            BlackBoxLogger.logStructured(
+                eventName = DiagnosticEventNames.BACKUP_FAILED,
+                severity = DiagnosticSeverity.ERROR,
+                category = BlackBoxCategory.SYSTEM,
+                component = "BACKUP_MANAGER",
+                operation = "export",
+                outcome = DiagnosticOutcome.FAILURE,
+                errorClass = e::class.java.simpleName,
+                durationMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L),
+                message = "Backup export failed trigger=${options.trigger.name}: ${e::class.java.simpleName}"
+            )
             AppEventLogger.warn(EventCategory.SYSTEM, "Profile backup export failed (${options.trigger.name}): $errMsg")
             Result.failure(e)
         } finally {

@@ -187,6 +187,16 @@ object SystemTelemetryMonitor {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                             val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
                             val idle = pm?.isDeviceIdleMode == true
+                            BlackBoxLogger.logStructured(
+                                eventName = DiagnosticEventNames.DOZE_RESTRICTION_OBSERVED,
+                                severity = if (idle) DiagnosticSeverity.WARN else DiagnosticSeverity.INFO,
+                                category = BlackBoxCategory.SYSTEM,
+                                component = "TELEMETRY",
+                                outcome = DiagnosticOutcome.UPDATED,
+                                reasonCode = if (idle) "doze_entered" else "doze_exited",
+                                message = "Doze/Idle mode ${if (idle) "entered" else "exited"}",
+                                meta = mapOf("doze_idle" to idle)
+                            )
                             logSnapshot(appCtx, "Doze/Idle Mode ${if (idle) "ENTERED" else "EXITED"}", if (idle) BlackBoxLevel.WARN else BlackBoxLevel.INFO)
                         }
                     }
@@ -286,6 +296,17 @@ object SystemTelemetryMonitor {
             level >= 10 -> BlackBoxLevel.WARN
             else -> BlackBoxLevel.INFO
         }
+        BlackBoxLogger.logStructured(
+            eventName = if (genuinePressure) DiagnosticEventNames.APP_LOW_MEMORY_WARNING else DiagnosticEventNames.APP_MEMORY_TRIM,
+            severity = DiagnosticSeverity.fromBlackBoxLevel(bLvl),
+            category = BlackBoxCategory.SYSTEM,
+            component = "TELEMETRY",
+            operation = "on_trim_memory",
+            outcome = DiagnosticOutcome.UPDATED,
+            reasonCode = if (genuinePressure) "genuine_pressure" else "os_trim",
+            message = "Memory trim $label avail=${availMb}MB pss=${pssMb}MB",
+            meta = mapOf("trim_level" to level, "avail_ram_mb" to availMb, "pss_mb" to pssMb, "pressure" to genuinePressure)
+        )
         logSnapshot(
             context,
             "Memory trim callback: $label (avail=${availMb}MB pss=${pssMb}MB pressure=$genuinePressure)",
@@ -352,6 +373,17 @@ object SystemTelemetryMonitor {
     }
 
     fun onForegroundStateChanged(context: Context, isForeground: Boolean) {
+        BlackBoxLogger.logStructured(
+            eventName = if (isForeground) DiagnosticEventNames.APP_FOREGROUND else DiagnosticEventNames.APP_BACKGROUND,
+            severity = DiagnosticSeverity.INFO,
+            category = BlackBoxCategory.SYSTEM,
+            component = "APP_LIFECYCLE",
+            operation = "lifecycle_visibility",
+            outcome = DiagnosticOutcome.UPDATED,
+            previousState = if (isForeground) "BACKGROUND" else "FOREGROUND",
+            newState = if (isForeground) "FOREGROUND" else "BACKGROUND",
+            message = "App moved to ${if (isForeground) "FOREGROUND" else "BACKGROUND"}"
+        )
         logSnapshot(
             context = context,
             prefix = "App moved to ${if (isForeground) "FOREGROUND" else "BACKGROUND"}",

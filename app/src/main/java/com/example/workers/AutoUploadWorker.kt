@@ -181,6 +181,7 @@ class AutoUploadWorker(
         val transferDao = db.transferDao()
         val checkpointDao = db.uploadCheckpointDao()
         val sidecarStore = UploadCheckpointSidecarStore.defaultStore(app)
+        SkipProgressGuard.attachPersistenceDir(app.filesDir)
         val safStager = NonSeekableSafStager.sharedFor(
             context = app,
             configuredBudgetBytes = prefs.safStagingBudgetMb.toLong() * 1024L * 1024L
@@ -232,6 +233,13 @@ class AutoUploadWorker(
 
                     val existingTx = transferDao.getById(transferId)
                     if (existingTx?.statusEnum == TransferStatus.COMPLETED) continue
+                    // Do not silently hammer a transfer paused for revoked access or repeated
+                    // no-progress retries on periodic scans; wait for user Retry (which resets
+                    // status to QUEUED and clears SkipProgressGuard).
+                    val isExplicitRetry = inputData.getString(KEY_FORCE_RETRY_TRANSFER_ID) == transferId
+                    if (!isExplicitRetry && existingTx?.statusEnum == TransferStatus.WAITING_FOR_SOURCE_ACCESS) {
+                        continue
+                    }
 
                     // Never mark an existing unverified file completed on size equality alone when a
                     // resumable upload checkpoint is actively in progress; otherwise let TeraBox's
@@ -353,6 +361,25 @@ class AutoUploadWorker(
                             }
                             var precomputedBlockJson: String? = null
                             var precomputedSha256s: Map<Int, String> = emptyMap()
+                            if (size > TeraBoxCloudProvider.MAX_SINGLE_FILE_BYTES) {
+                                val sizeGb = "%.2f GiB".format(size.toDouble() / (1024.0 * 1024.0 * 1024.0))
+                                recordFailure(transferId)
+                                transferDao.updateProgressWithFence(
+                                    id = transferId,
+                                    owner = lockOwner,
+                                    fencingToken = fencingToken,
+                                    status = TransferStatus.FAILED.name,
+                                    transferred = 0L,
+                                    total = size,
+                                    speed = 0L,
+                                    error = "File exceeds TeraBox 3.95 GiB single-file limit ($sizeGb)"
+                                )
+                                AppEventLogger.warn(
+                                    EventCategory.CLOUD,
+                                    "AutoUpload skipped $name before staging: exceeds 3.95 GiB TeraBox limit ($sizeGb)"
+                                )
+                                continue
+                            }
                             sidecarStore.reconcile(
                                 fileRowId = cpKey,
                                 roomUploadId = existingCp?.uploadId,
@@ -475,9 +502,28 @@ class AutoUploadWorker(
                                 onResumed = { partSeq, totalChunks ->
                                     val stats = safSource.rereadStats()
                                     val rereadNote = if (stats.rereadBytesTotal > 0L) " reread=${stats.rereadBytesTotal}B" else ""
+                                    val resumeMsg = if (partSeq > 0) {
+                                        SkipProgressGuard.resumingChunkStatus(partSeq, totalChunks)
+                                    } else {
+                                        ""
+                                    }
+                                    if (resumeMsg.isNotBlank()) {
+                                        kotlinx.coroutines.runBlocking {
+                                            transferDao.updateProgressWithFence(
+                                                id = transferId,
+                                                owner = lockOwner,
+                                                fencingToken = fencingToken,
+                                                status = TransferStatus.RUNNING.name,
+                                                transferred = resumeBytes,
+                                                total = size,
+                                                speed = 0L,
+                                                error = resumeMsg
+                                            )
+                                        }
+                                    }
                                     AppEventLogger.info(
                                         EventCategory.CLOUD,
-                                        if (partSeq > 0) "${SkipProgressGuard.resumingChunkStatus(partSeq, totalChunks)} for $name$rereadNote"
+                                        if (partSeq > 0) "$resumeMsg for $name$rereadNote"
                                         else "AutoUpload starting $name cleanly ($totalChunks chunk(s))$rereadNote"
                                     )
                                 },
@@ -603,16 +649,31 @@ class AutoUploadWorker(
                         val cp = runCatching { checkpointDao.getById(cpKey) }.getOrNull()
                         val uploadedNewChunk = chunksCompletedThisRun > fileChunksBeforeRun
                         val skipStats = activeSafSource?.rereadStats()
-                        val offsetReached = (cp?.uploadedBytes ?: 0L) + (skipStats?.rereadBytesTotal ?: 0L)
-                        val skipElapsedMs = (System.currentTimeMillis() - fileSkipStartedMs).coerceAtLeast(0L)
+                        val reportedOffset = e.offsetReachedBytes.coerceAtLeast(0L)
+                        val reportedReread = e.rereadBytes.coerceAtLeast(0L)
+                        val statsReread = skipStats?.rereadBytesTotal ?: 0L
+                        val offsetReached = if (e.duringStaging) {
+                            maxOf(cp?.uploadedBytes ?: 0L, reportedOffset)
+                        } else {
+                            maxOf((cp?.uploadedBytes ?: 0L) + statsReread, reportedOffset)
+                        }
+                        val rereadBytesRun = maxOf(statsReread, reportedReread)
+                        val skipElapsedMs = if (e.elapsedMs >= 0L) {
+                            maxOf(e.elapsedMs, (System.currentTimeMillis() - fileSkipStartedMs).coerceAtLeast(0L))
+                        } else {
+                            (System.currentTimeMillis() - fileSkipStartedMs).coerceAtLeast(0L)
+                        }
                         val snap = SkipProgressGuard.recordRun(
                             transferId = transferId,
                             offsetReached = offsetReached,
-                            rereadBytes = skipStats?.rereadBytesTotal ?: 0L,
+                            rereadBytes = rereadBytesRun,
                             skipDurationMs = skipElapsedMs,
-                            chunkUploaded = uploadedNewChunk
+                            chunkUploaded = uploadedNewChunk,
+                            duringStaging = e.duringStaging
                         )
                         if (SkipProgressGuard.shouldPauseForNoProgress(transferId)) {
+                            val stageLabel = if (e.duringStaging) "staging" else "sequential skipping"
+                            val attempts = maxOf(snap.stalledSkipRuns, snap.fullBudgetSkipRuns)
                             runCatching {
                                 transferDao.updateProgressWithFence(
                                     id = transferId,
@@ -622,12 +683,12 @@ class AutoUploadWorker(
                                     transferred = cp?.uploadedBytes ?: 0L,
                                     total = size,
                                     speed = 0L,
-                                    error = "${SkipProgressGuard.STATUS_WAITING_SOURCE_ACCESS} — no forward progress after ${snap.stalledSkipRuns} retries (reread ${SkipProgressGuard.formatStorageMb(snap.totalRereadBytes)}). Free staging storage or grant seekable access, then retry."
+                                    error = "${SkipProgressGuard.STATUS_WAITING_SOURCE_ACCESS} — no forward progress during $stageLabel after $attempts retries (reread ${SkipProgressGuard.formatStorageMb(snap.totalRereadBytes)}). Free staging storage or grant seekable access, then retry."
                                 )
                             }
                             AppEventLogger.warn(
                                 EventCategory.CLOUD,
-                                "AutoUpload paused $name in WAITING_FOR_SOURCE_ACCESS after ${snap.stalledSkipRuns} no-progress skip retries (offset=$offsetReached)"
+                                "AutoUpload paused $name in WAITING_FOR_SOURCE_ACCESS after $attempts no-progress $stageLabel retries (offset=$offsetReached, reread=$rereadBytesRun)"
                             )
                         } else {
                             fileYielded = true
@@ -642,7 +703,7 @@ class AutoUploadWorker(
                                     transferred = cp?.uploadedBytes ?: 0L,
                                     total = size,
                                     speed = 0L,
-                                    error = SkipProgressGuard.STATUS_PREPARING_SOURCE
+                                    error = if (e.duringStaging) SkipProgressGuard.STATUS_STAGING_SOURCE else SkipProgressGuard.STATUS_PREPARING_SOURCE
                                 )
                             }
                             AppEventLogger.info(
@@ -763,6 +824,7 @@ class AutoUploadWorker(
         private const val UNIQUE_WORK = "airmount_auto_upload_watcher"
         private const val CHANNEL_ID = "airmount_auto_upload"
         private const val NOTIF_ID = 4402
+        const val KEY_FORCE_RETRY_TRANSFER_ID = "force_retry_transfer_id"
         const val LEASE_DURATION_MS = 5L * 60L * 1000L
         const val LOCK_RENEW_INTERVAL_MS = 30L * 1000L
         const val CHECKPOINT_KEY_PREFIX = "auto_cp_"
@@ -838,6 +900,23 @@ class AutoUploadWorker(
             WorkManager.getInstance(context).enqueueUniqueWork(
                 "${UNIQUE_WORK}_once",
                 ExistingWorkPolicy.KEEP,
+                req
+            )
+        }
+
+        fun runRetryNow(context: Context, wifiOnly: Boolean, transferId: String) {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+                .build()
+            val input = androidx.work.workDataOf(KEY_FORCE_RETRY_TRANSFER_ID to transferId)
+            val req = OneTimeWorkRequestBuilder<AutoUploadWorker>()
+                .setConstraints(constraints)
+                .setInputData(input)
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                "${UNIQUE_WORK}_once",
+                ExistingWorkPolicy.REPLACE,
                 req
             )
         }

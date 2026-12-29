@@ -111,6 +111,15 @@ private enum class TimeRangeFilter(val label: String, val windowMs: Long) {
     H24("24h", 24L * 60L * 60_000L)
 }
 
+private enum class OutcomeFilter(val label: String) {
+    ALL("All Out"),
+    SUCCESS("OK"),
+    FAILURE("Fail"),
+    RETRY("Retry"),
+    RECOVERED("Recov"),
+    BLOCKED("Blocked")
+}
+
 @Composable
 fun BlackBoxLogScreen(
     events: List<BlackBoxEvent>,
@@ -132,6 +141,8 @@ fun BlackBoxLogScreen(
     var selectedPill by remember { mutableStateOf(LogFilterPill.ALL) }
     var severityFilter by remember { mutableStateOf(SeverityFilter.ALL) }
     var timeRange by remember { mutableStateOf(TimeRangeFilter.ALL) }
+    var outcomeFilter by remember { mutableStateOf(OutcomeFilter.ALL) }
+    var componentFilter by remember { mutableStateOf("") }
     var retentionMb by remember { mutableStateOf((BlackBoxLogger.maxLogsDirBytes / (1024L * 1024L)).toInt().coerceIn(5, 50)) }
     var searchQuery by remember { mutableStateOf("") }
     var autoScroll by remember { mutableStateOf(true) }
@@ -141,7 +152,11 @@ fun BlackBoxLogScreen(
     val interruptions by BlackBoxLogger.interruptions.collectAsState()
     val baseline by BlackBoxLogger.baseline.collectAsState()
 
-    val filteredEvents = remember(events, selectedPill, severityFilter, timeRange, searchQuery) {
+    val availableComponents = remember(events) {
+        events.map { it.subsystem }.filter { it.isNotBlank() }.distinct().sorted().take(12)
+    }
+
+    val filteredEvents = remember(events, selectedPill, severityFilter, timeRange, outcomeFilter, componentFilter, searchQuery) {
         val q = searchQuery.trim().lowercase(Locale.US)
         val cutoff = if (timeRange.windowMs > 0L) System.currentTimeMillis() - timeRange.windowMs else 0L
         events.filter { ev ->
@@ -152,6 +167,11 @@ fun BlackBoxLogScreen(
                 SeverityFilter.WARN -> ev.level == BlackBoxLevel.WARN || ev.level == BlackBoxLevel.ERROR || ev.level == BlackBoxLevel.CRASH
                 SeverityFilter.ERR -> ev.level == BlackBoxLevel.ERROR || ev.level == BlackBoxLevel.CRASH
             }
+            val outcomeOk = when (outcomeFilter) {
+                OutcomeFilter.ALL -> true
+                else -> ev.outcome.equals(outcomeFilter.name, ignoreCase = true)
+            }
+            val compOk = componentFilter.isEmpty() || ev.subsystem.equals(componentFilter, ignoreCase = true)
             val catOk = when (selectedPill) {
                 LogFilterPill.ALL -> true
                 LogFilterPill.FLOW -> false
@@ -165,12 +185,17 @@ fun BlackBoxLogScreen(
             }
             val queryOk = q.isEmpty() ||
                 ev.message.lowercase(Locale.US).contains(q) ||
+                ev.eventName.lowercase(Locale.US).contains(q) ||
+                ev.correlationId.lowercase(Locale.US).contains(q) ||
+                ev.reasonCode.lowercase(Locale.US).contains(q) ||
+                ev.transferIdHash.lowercase(Locale.US).contains(q) ||
+                ev.torrentIdHash.lowercase(Locale.US).contains(q) ||
                 ev.category.tag.lowercase(Locale.US).contains(q) ||
                 ev.subsystem.lowercase(Locale.US).contains(q) ||
                 ev.operationId.lowercase(Locale.US).contains(q) ||
                 ev.jobId.lowercase(Locale.US).contains(q) ||
                 ev.fileId.lowercase(Locale.US).contains(q)
-            timeOk && sevOk && catOk && queryOk
+            timeOk && sevOk && outcomeOk && compOk && catOk && queryOk
         }
     }
 
@@ -475,6 +500,62 @@ fun BlackBoxLogScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(tr.label, color = if (active) glass.accentCyan else glass.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    OutcomeFilter.entries.forEach { of ->
+                        val active = of == outcomeFilter
+                        val shape = RoundedCornerShape(50)
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(shape)
+                                .background(if (active) glass.accentEmerald.copy(alpha = if (glass.isDark) 0.22f else 0.14f) else glass.subtleFill, shape)
+                                .border(0.8.dp, if (active) glass.accentEmerald.copy(alpha = 0.65f) else glass.borderBottom, shape)
+                                .clickable { outcomeFilter = of }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .testTag("log_outcome_${of.name.lowercase(Locale.US)}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(of.label, color = if (active) glass.accentEmerald else glass.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+                if (availableComponents.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val allActive = componentFilter.isEmpty()
+                        val shape = RoundedCornerShape(50)
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(shape)
+                                .background(if (allActive) glass.accentViolet.copy(alpha = if (glass.isDark) 0.22f else 0.14f) else glass.subtleFill, shape)
+                                .border(0.8.dp, if (allActive) glass.accentViolet.copy(alpha = 0.65f) else glass.borderBottom, shape)
+                                .clickable { componentFilter = "" }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("All Comp", color = if (allActive) glass.accentViolet else glass.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                        }
+                        availableComponents.forEach { comp ->
+                            val active = componentFilter == comp
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(shape)
+                                    .background(if (active) glass.accentViolet.copy(alpha = if (glass.isDark) 0.22f else 0.14f) else glass.subtleFill, shape)
+                                    .border(0.8.dp, if (active) glass.accentViolet.copy(alpha = 0.65f) else glass.borderBottom, shape)
+                                    .clickable { componentFilter = if (active) "" else comp }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(comp, color = if (active) glass.accentViolet else glass.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                            }
                         }
                     }
                 }

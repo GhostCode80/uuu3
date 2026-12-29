@@ -770,6 +770,24 @@ class TorrentCloudService : Service() {
                             "wanted_done" to snap.totalWantedDone
                         )
                     )
+                    BlackBoxLogger.logStructured(
+                        eventName = com.example.diagnostics.DiagnosticEventNames.TORRENT_WATCHDOG_RESTART,
+                        severity = com.example.diagnostics.DiagnosticSeverity.WARN,
+                        category = com.example.diagnostics.BlackBoxCategory.TORRENT_ENGINE,
+                        component = "TORRENT_WATCHDOG",
+                        operation = "stall_restart",
+                        outcome = com.example.diagnostics.DiagnosticOutcome.RETRY,
+                        reasonCode = "low_speed_stall",
+                        torrentIdRaw = hash,
+                        safeMessage = "Torrent watchdog restart (${dlKb}KB/s < ${threshKb}KB/s for ${durationSec}s, peers=${snap.numPeers}, seeds=${snap.numSeeds})",
+                        metadata = mapOf(
+                            "dl_bps" to snap.downloadRate,
+                            "threshold_kbps" to threshKb,
+                            "peers" to snap.numPeers,
+                            "seeds" to snap.numSeeds,
+                            "backoff_sec" to backoffSec
+                        )
+                    )
                     // Pause ONLY the torrent handle — never delete downloaded pieces or interrupt TeraBox uploads
                     synchronized(engineLock) {
                         findHandleUnsafe(hash)?.let { h -> runCatching { h.pause() } }
@@ -4327,6 +4345,17 @@ class TorrentCloudService : Service() {
         val quotaSnap = DataSyncQuotaTracker.onTimeoutReceived(nowMs)
         updatePowerAndWifiLocks(enableWakeLock = false, enableWifiLock = false)
         BootRecoveryPolicy.persistTimeoutMarkerSync(applicationContext, msg, nowMs)
+        BlackBoxLogger.logStructured(
+            eventName = com.example.diagnostics.DiagnosticEventNames.TORRENT_TIMEOUT_MARKER_PERSISTED,
+            severity = com.example.diagnostics.DiagnosticSeverity.WARN,
+            category = com.example.diagnostics.BlackBoxCategory.SYSTEM_HEALTH,
+            component = "TORRENT_SERVICE",
+            operation = "on_timeout",
+            outcome = com.example.diagnostics.DiagnosticOutcome.PAUSED,
+            reasonCode = "os_datasync_timeout",
+            safeMessage = "Authoritative OS onTimeout received (fgsType=$fgsType); timeout marker persisted synchronously",
+            metadata = mapOf("fgs_type" to fgsType, "used_shared_ms" to quotaSnap.usedSharedMs)
+        )
         // Post honest actionable notification immediately via lightweight system IPC
         BootRecoveryPolicy.postTapToResumeNotification(
             context = applicationContext,

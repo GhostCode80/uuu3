@@ -357,6 +357,12 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
     private val _freeInternalBytes = MutableStateFlow(queryFreeInternalBytes())
     val freeInternalBytes: StateFlow<Long> = _freeInternalBytes.asStateFlow()
 
+    private val _safStagingSnapshot = MutableStateFlow(
+        com.example.protocol.NonSeekableSafStager.sharedFor(app).capacitySnapshot()
+    )
+    val safStagingSnapshot: StateFlow<com.example.protocol.StagingCapacitySnapshot> =
+        _safStagingSnapshot.asStateFlow()
+
     val blackBoxEvents: StateFlow<List<BlackBoxEvent>> = BlackBoxLogger.events
 
     private val _diagnosticsReport = MutableStateFlow<DiagnosticsReport?>(null)
@@ -495,6 +501,10 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             sandboxUsedBytes.collect {
                 _freeInternalBytes.value = queryFreeInternalBytes()
+                _safStagingSnapshot.value = com.example.protocol.NonSeekableSafStager.sharedFor(
+                    app,
+                    preferences.value.safStagingBudgetMb.toLong() * 1024L * 1024L
+                ).capacitySnapshot()
             }
         }
         viewModelScope.launch {
@@ -504,6 +514,10 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
                 TeraBoxCloudProvider.maxActiveTorrentUploads = p.maxConcurrentUploads
                 UploadScheduler.setUploadBandwidthLimit(p.uploadBandwidthLimitKbps)
                 TeraBoxCloudProvider.userUploadLimitKbps = p.uploadBandwidthLimitKbps
+                _safStagingSnapshot.value = com.example.protocol.NonSeekableSafStager.sharedFor(
+                    app,
+                    p.safStagingBudgetMb.toLong() * 1024L * 1024L
+                ).capacitySnapshot()
                 if (!initialProfileSeeded) {
                     initialProfileSeeded = true
                     TorrentCloudService.seedInitialProfile(p.torrentEngineProfileEnum)
@@ -1065,6 +1079,22 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
             viewModelScope.launch {
                 val res = conflictCoordinator.retryWithFreshMetadata(t.id)
                 emitConflictResultMessage(res)
+            }
+        } else if (t.sourceDriveId == "auto_upload" || t.id.startsWith("auto_tx_")) {
+            viewModelScope.launch {
+                com.example.protocol.SkipProgressGuard.attachPersistenceDir(app.filesDir)
+                com.example.protocol.SkipProgressGuard.clear(t.id)
+                db.transferDao().updateProgress(
+                    id = t.id,
+                    status = com.example.data.TransferStatus.QUEUED.name,
+                    transferred = t.transferredBytes,
+                    total = t.totalBytes,
+                    speed = 0L,
+                    error = com.example.protocol.SkipProgressGuard.STATUS_PREPARING_SOURCE
+                )
+                val wifiOnly = prefsRepo.preferences.first().wifiOnlyRemote
+                AutoUploadWorker.runRetryNow(app, wifiOnly, t.id)
+                emitMessage("Retrying ${t.fileName} — checking source & staging capacity")
             }
         } else {
             transferEngine.retry(t)
@@ -1897,8 +1927,32 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
     fun updateSafStagingBudgetMb(mb: Int) = viewModelScope.launch {
         val clamped = mb.coerceIn(1024, 16384)
         prefsRepo.setSafStagingBudgetMb(clamped)
-        com.example.protocol.NonSeekableSafStager.sharedFor(app, clamped.toLong() * 1024L * 1024L)
-        emitMessage("SAF staging budget set to ${clamped / 1024} GB")
+        _safStagingSnapshot.value = com.example.protocol.NonSeekableSafStager.sharedFor(
+            app,
+            clamped.toLong() * 1024L * 1024L
+        ).capacitySnapshot()
+        emitMessage("SAF staging budget set to ${clamped / 1024} GiB")
+    }
+
+    fun updateDiagLoggingEnabled(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setDiagLoggingEnabled(enabled)
+        com.example.diagnostics.BlackBoxLogger.applyConfig(enabled = enabled)
+        emitMessage(if (enabled) "Diagnostic logging enabled" else "Diagnostic logging paused")
+    }
+
+    fun updateDiagDetailLevel(level: String) = viewModelScope.launch {
+        val sev = com.example.diagnostics.DiagnosticSeverity.fromStored(level)
+        prefsRepo.setDiagDetailLevel(sev.name)
+        com.example.diagnostics.BlackBoxLogger.applyConfig(minSev = sev)
+        emitMessage("Log detail level set to ${sev.name}")
+    }
+
+    fun updateDiagMaxStorageMb(mb: Int) = viewModelScope.launch {
+        val clamped = com.example.diagnostics.DiagnosticSchema.ALLOWED_RETENTION_MB.minByOrNull { kotlin.math.abs(it - mb) }
+            ?: com.example.diagnostics.DiagnosticSchema.DEFAULT_RETENTION_MB
+        prefsRepo.setDiagMaxStorageMb(clamped)
+        com.example.diagnostics.BlackBoxLogger.applyConfig(retentionMb = clamped)
+        emitMessage("Log storage limit set to $clamped MB")
     }
     fun updateLastTorrentAddMode(mode: String) = viewModelScope.launch { prefsRepo.setLastTorrentAddMode(mode) }
     fun clearSandboxTemp() {

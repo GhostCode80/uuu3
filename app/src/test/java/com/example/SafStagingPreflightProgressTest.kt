@@ -14,11 +14,13 @@ import com.example.protocol.NonSeekableStagingResult
 import com.example.protocol.SafChunkedUploadSource
 import com.example.protocol.SafSourceIdentity
 import com.example.protocol.SkipProgressGuard
+import com.example.protocol.SourceSkipAbortedException
 import com.example.protocol.StagingPreflightResult
 import com.example.protocol.TeraBoxCloudProvider
 import com.example.protocol.TeraBoxSessionTracker
 import com.example.protocol.UploadCheckpointSidecar
 import com.example.protocol.UploadCheckpointSidecarStore
+import com.example.protocol.skipExactlyBounded
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -145,21 +147,23 @@ class SafStagingPreflightProgressTest {
         assertTrue(SkipProgressGuard.shouldPauseForNoProgress(txId))
     }
 
-    // 3. Detection of repeated no-progress retries (resets when chunk uploads or offset advances)
+    // 3. Detection of repeated no-progress retries (resets when chunk uploads or offset advances meaningfully >= 4 MiB)
     @Test
     fun forwardProgressOrChunkUpload_resetsNoProgressRetryCounter() {
         val txId = "tx-reset-progress"
-        SkipProgressGuard.recordRun(txId, offsetReached = 100_000L, rereadBytes = 100_000L, skipDurationMs = 60_000L, chunkUploaded = false)
+        val baseOffset = 4L * 1024L * 1024L
+        SkipProgressGuard.recordRun(txId, offsetReached = baseOffset, rereadBytes = baseOffset, skipDurationMs = 60_000L, chunkUploaded = false)
         assertEquals(1, SkipProgressGuard.snapshotFor(txId).stalledSkipRuns)
 
-        // Offset advances -> resets stalled counter
-        val advanced = SkipProgressGuard.recordRun(txId, offsetReached = 200_000L, rereadBytes = 200_000L, skipDurationMs = 60_000L, chunkUploaded = false)
+        // Meaningful offset advance (>= 4 MiB chunk) -> resets stalled counter
+        val advancedOffset = baseOffset + SkipProgressGuard.MIN_MEANINGFUL_PROGRESS_BYTES
+        val advanced = SkipProgressGuard.recordRun(txId, offsetReached = advancedOffset, rereadBytes = advancedOffset, skipDurationMs = 60_000L, chunkUploaded = false)
         assertEquals(0, advanced.stalledSkipRuns)
 
         // Stall once, then upload a chunk -> resets again
-        SkipProgressGuard.recordRun(txId, offsetReached = 200_000L, rereadBytes = 200_000L, skipDurationMs = 60_000L, chunkUploaded = false)
+        SkipProgressGuard.recordRun(txId, offsetReached = advancedOffset, rereadBytes = advancedOffset, skipDurationMs = 60_000L, chunkUploaded = false)
         assertEquals(1, SkipProgressGuard.snapshotFor(txId).stalledSkipRuns)
-        val chunkOk = SkipProgressGuard.recordRun(txId, offsetReached = 200_000L, rereadBytes = 0L, skipDurationMs = 5_000L, chunkUploaded = true)
+        val chunkOk = SkipProgressGuard.recordRun(txId, offsetReached = advancedOffset, rereadBytes = 0L, skipDurationMs = 5_000L, chunkUploaded = true)
         assertEquals(0, chunkOk.stalledSkipRuns)
         assertFalse(SkipProgressGuard.shouldPauseForNoProgress(txId))
     }
@@ -434,5 +438,180 @@ class SafStagingPreflightProgressTest {
         assertNotNull(restored)
         assertEquals("https://c-jp.terabox.com", restored!!.cleanWorkingHost)
         assertEquals(2, restored.chunkSha256ByIndex.size)
+    }
+
+    // 13. Small buffer jitter (< 4 MiB) does NOT reset stalled counter
+    @Test
+    fun nearSameOffsetJitter_stillTriggersNoProgressPause() {
+        val txId = "tx-jitter"
+        val off1 = 500L * 1024L * 1024L
+        val off2 = off1 + 64L * 1024L // Only one 64 KiB buffer farther
+
+        SkipProgressGuard.recordRun(txId, offsetReached = off1, rereadBytes = off1, skipDurationMs = 120_000L, chunkUploaded = false)
+        assertFalse(SkipProgressGuard.shouldPauseForNoProgress(txId))
+
+        val run2 = SkipProgressGuard.recordRun(txId, offsetReached = off2, rereadBytes = off2, skipDurationMs = 120_000L, chunkUploaded = false)
+        assertEquals(2, run2.stalledSkipRuns)
+        assertTrue("Tiny 64 KiB jitter must NOT reset no-progress retry guard", SkipProgressGuard.shouldPauseForNoProgress(txId))
+    }
+
+    // 14. Repeated full-budget skip runs pause even if offset advances past 4 MiB
+    @Test
+    fun repeatedFullBudgetRunsWithoutChunkUpload_pauseTransfer() {
+        val txId = "tx-full-budget"
+        val fullBudget = SkipProgressGuard.FULL_BUDGET_DURATION_MS + 10_000L
+
+        val r1 = SkipProgressGuard.recordRun(txId, offsetReached = 100L * 1024L * 1024L, rereadBytes = 100L * 1024L * 1024L, skipDurationMs = fullBudget, chunkUploaded = false)
+        assertEquals(1, r1.fullBudgetSkipRuns)
+        assertFalse(SkipProgressGuard.shouldPauseForNoProgress(txId))
+
+        val r2 = SkipProgressGuard.recordRun(txId, offsetReached = 120L * 1024L * 1024L, rereadBytes = 120L * 1024L * 1024L, skipDurationMs = fullBudget, chunkUploaded = false)
+        assertEquals(2, r2.fullBudgetSkipRuns)
+        assertTrue(SkipProgressGuard.shouldPauseForNoProgress(txId))
+    }
+
+    // 15. SkipProgressGuard persists across simulated process kills
+    @Test
+    fun skipProgressGuard_persistsAcrossSimulatedProcessRestart() {
+        val persistDir = File(tempFolder.root, "persist_guard").apply { mkdirs() }
+        val txId = "tx-restart-guard"
+        SkipProgressGuard.attachPersistenceDir(persistDir)
+        SkipProgressGuard.recordRun(
+            txId,
+            offsetReached = 256L * 1024L * 1024L,
+            rereadBytes = 256L * 1024L * 1024L,
+            skipDurationMs = 480_000L,
+            chunkUploaded = false,
+            duringStaging = true
+        )
+        assertEquals(1, SkipProgressGuard.snapshotFor(txId).stalledSkipRuns)
+
+        // Simulate process kill: wipe in-memory map and re-attach persistence dir
+        SkipProgressGuard.clearMemoryOnlyForTests()
+        assertEquals(0, SkipProgressGuard.snapshotFor(txId).stalledSkipRuns)
+        SkipProgressGuard.attachPersistenceDir(File(persistDir.absolutePath + "/../persist_guard"))
+        // Use a fresh reset of target path matching persistDir to trigger reload
+        SkipProgressGuard.attachPersistenceDir(persistDir)
+        val reloaded = SkipProgressGuard.snapshotFor(txId)
+        assertEquals(1, reloaded.stalledSkipRuns)
+        assertEquals(256L * 1024L * 1024L, reloaded.lastOffsetReached)
+        assertTrue(reloaded.lastAbortDuringStaging)
+
+        // Second run after restart triggers pause
+        SkipProgressGuard.recordRun(txId, offsetReached = 256L * 1024L * 1024L, rereadBytes = 256L * 1024L * 1024L, skipDurationMs = 480_000L, chunkUploaded = false, duringStaging = true)
+        assertTrue(SkipProgressGuard.shouldPauseForNoProgress(txId))
+    }
+
+    // 16. SourceSkipAbortedException carries offset/reread/duringStaging telemetry & cleans .stage.part
+    @Test
+    fun stagingAndSkipAbort_populateTelemetryAndCleanPartialStage() {
+        val dir = File(tempFolder.root, "files/stage_abort")
+        val payload = ByteArray(256 * 1024) { 3 }
+        val stager = NonSeekableSafStager(dir, reserveBytes = 1024L, availableSpaceProvider = { 100L * 1024L * 1024L })
+        val src = SafChunkedUploadSource(
+            contentResolver = null,
+            uri = null,
+            initialIdentity = SafSourceIdentity("content://remote/abort.bin", payload.size.toLong(), 10L, "abort.bin"),
+            streamOpener = { ByteArrayInputStream(payload) },
+            seekableDescriptorOpener = { null },
+            metadataVerifier = { true }
+        )
+        var calls = 0
+        var caughtStage: SourceSkipAbortedException? = null
+        try {
+            stager.stageIfCapacityAvailable("k-abort", src, 64 * 1024, bufferSizeBytes = 16 * 1024) {
+                calls++
+                calls > 2
+            }
+        } catch (e: SourceSkipAbortedException) {
+            caughtStage = e
+        }
+        src.close()
+        assertNotNull(caughtStage)
+        assertTrue(caughtStage!!.duringStaging)
+        assertTrue(caughtStage.offsetReachedBytes > 0L)
+        assertEquals(caughtStage.offsetReachedBytes, caughtStage.rereadBytes)
+        assertTrue(caughtStage.elapsedMs >= 0L)
+        assertFalse(stager.stageFileFor("k-abort").exists())
+        assertFalse(stager.partFileFor("k-abort").exists())
+
+        // Verify skipExactlyBounded telemetry
+        var skipCalls = 0
+        var caughtSkip: SourceSkipAbortedException? = null
+        try {
+            skipExactlyBounded(
+                input = ByteArrayInputStream(payload),
+                bytesToSkip = payload.size.toLong(),
+                scratchBuffer = ByteArray(16 * 1024),
+                shouldAbort = {
+                    skipCalls++
+                    skipCalls > 3
+                }
+            )
+        } catch (e: SourceSkipAbortedException) {
+            caughtSkip = e
+        }
+        assertNotNull(caughtSkip)
+        assertFalse(caughtSkip!!.duringStaging)
+        assertEquals(3L * 16L * 1024L, caughtSkip.offsetReachedBytes)
+        assertEquals(3L * 16L * 1024L, caughtSkip.rereadBytes)
+    }
+
+    // 17. Peak concurrent reservation invariant & capacitySnapshot()
+    @Test
+    fun peakConcurrentReservation_neverExceedsConfiguredBudget() {
+        val dir = File(tempFolder.root, "files/stage_peak")
+        val payloadSize = 128 * 1024
+        val budget = 300L * 1024L // At most 2 files of 128 KB
+        val stager = NonSeekableSafStager(
+            stagingDir = dir,
+            reserveBytes = 1024L,
+            maxTotalStagingBytes = budget,
+            availableSpaceProvider = { 500L * 1024L * 1024L }
+        )
+        val pool = Executors.newFixedThreadPool(4)
+        val start = CountDownLatch(1)
+        val done = CountDownLatch(4)
+        for (i in 0 until 4) {
+            pool.submit {
+                try {
+                    start.await()
+                    val data = ByteArray(payloadSize) { i.toByte() }
+                    val src = SafChunkedUploadSource(
+                        contentResolver = null,
+                        uri = null,
+                        initialIdentity = SafSourceIdentity("content://remote/p$i.bin", payloadSize.toLong(), 100L, "p$i.bin"),
+                        streamOpener = { ByteArrayInputStream(data) },
+                        seekableDescriptorOpener = { null },
+                        metadataVerifier = { true }
+                    )
+                    stager.stageIfCapacityAvailable("p-$i", src, 64 * 1024)
+                    src.close()
+                } finally {
+                    done.countDown()
+                }
+            }
+        }
+        start.countDown()
+        assertTrue(done.await(15, TimeUnit.SECONDS))
+        pool.shutdownNow()
+        val snap = stager.capacitySnapshot()
+        assertTrue("Peak reserved (${snap.peakReservedBytes}) must not exceed budget ($budget)", snap.peakReservedBytes <= budget)
+        assertTrue(snap.peakReservedBytes > 0L)
+        assertEquals(budget, snap.budgetBytes)
+        assertEquals(0L, snap.reservedBytes)
+    }
+
+    // 18. Unknown source size (-1L) fails preflight cleanly without opening stream
+    @Test
+    fun unknownSourceSize_failsPreflightWithSourceAccessUnavailable() {
+        val opens = AtomicInteger(0)
+        val dir = File(tempFolder.root, "files/stage_unknown")
+        val stager = NonSeekableSafStager(dir)
+        val src = makeNonSeekableSource("unknown.bin", -1L) { opens.incrementAndGet() }
+        val res = stager.preflightCheck("k-unknown", src, TeraBoxCloudProvider.CHUNK_SIZE_BYTES)
+        src.close()
+        assertTrue(res is StagingPreflightResult.SourceAccessUnavailable)
+        assertEquals(0, opens.get())
     }
 }

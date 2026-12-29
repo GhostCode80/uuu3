@@ -20,6 +20,11 @@ import androidx.work.WorkerParameters
 import com.example.AirMountApp
 import com.example.R
 import com.example.diagnostics.AppEventLogger
+import com.example.diagnostics.BlackBoxCategory
+import com.example.diagnostics.BlackBoxLogger
+import com.example.diagnostics.DiagnosticEventNames
+import com.example.diagnostics.DiagnosticOutcome
+import com.example.diagnostics.DiagnosticSeverity
 import com.example.diagnostics.EventCategory
 import com.example.ui.components.formatBytes
 import kotlinx.coroutines.CancellationException
@@ -101,6 +106,17 @@ class BackupWorker(
             AppEventLogger.info(EventCategory.SYSTEM, "Auto-backup deferred: another backup is currently running")
             return Result.retry()
         }
+        BlackBoxLogger.logStructured(
+            eventName = DiagnosticEventNames.BACKUP_WORKER_STARTED,
+            severity = DiagnosticSeverity.INFO,
+            category = BlackBoxCategory.SYSTEM,
+            component = "BACKUP_WORKER",
+            operation = "auto_backup",
+            outcome = DiagnosticOutcome.STARTED,
+            retryAttempt = runAttemptCount,
+            message = "Auto-backup worker started attempt=${runAttemptCount + 1} freq=${freq.name}",
+            meta = mapOf("freq" to freq.name, "attempt" to (runAttemptCount + 1), "max_retained" to prefs.autoBackupMaxRetained)
+        )
 
         if (isStopped) return Result.retry()
 
@@ -180,6 +196,16 @@ class BackupWorker(
                     enforcePersistedPermission = true
                 )
                 mirrorRes.onSuccess {
+                    BlackBoxLogger.logStructured(
+                        eventName = DiagnosticEventNames.BACKUP_SAF_MIRROR_COMPLETED,
+                        severity = DiagnosticSeverity.INFO,
+                        category = BlackBoxCategory.SYSTEM,
+                        component = "BACKUP_WORKER",
+                        operation = "saf_mirror",
+                        outcome = DiagnosticOutcome.SUCCESS,
+                        message = "SAF backup mirror verified bytes=${backup.sizeBytes}",
+                        meta = mapOf("bytes" to backup.sizeBytes, "verified" to true)
+                    )
                     runCatching {
                         app.preferencesRepository.setLastSafBackupInfo(
                             timestampMs = backup.manifest.createdAtMs,
@@ -206,6 +232,16 @@ class BackupWorker(
                 }.onFailure { err ->
                     val msg = "SAF mirror failed: ${err.message}"
                     warnings.add(msg)
+                    BlackBoxLogger.logStructured(
+                        eventName = DiagnosticEventNames.BACKUP_SAF_MIRROR_FAILED,
+                        severity = DiagnosticSeverity.WARN,
+                        category = BlackBoxCategory.SYSTEM,
+                        component = "BACKUP_WORKER",
+                        operation = "saf_mirror",
+                        outcome = DiagnosticOutcome.FAILURE,
+                        errorClass = err::class.java.simpleName,
+                        message = "SAF backup mirror failed: ${err::class.java.simpleName}"
+                    )
                     runCatching { app.preferencesRepository.recordSafBackupFailure("FAILED: ${err.message}") }
                     AppEventLogger.warn(EventCategory.SYSTEM, "Auto-backup $msg")
                     BackupHistoryStore.append(
@@ -235,9 +271,30 @@ class BackupWorker(
                     driveId = cloudDriveId,
                     remoteFolderPath = prefs.autoBackupCloudFolderPath
                 )
-                cloudRes.onFailure { err ->
+                cloudRes.onSuccess {
+                    BlackBoxLogger.logStructured(
+                        eventName = DiagnosticEventNames.BACKUP_CLOUD_MIRROR_RESULT,
+                        severity = DiagnosticSeverity.INFO,
+                        category = BlackBoxCategory.SYSTEM,
+                        component = "BACKUP_WORKER",
+                        operation = "cloud_mirror",
+                        outcome = DiagnosticOutcome.SUCCESS,
+                        message = "Cloud backup mirror completed bytes=${backup.sizeBytes}",
+                        meta = mapOf("bytes" to backup.sizeBytes)
+                    )
+                }.onFailure { err ->
                     val msg = "Cloud mirror failed: ${err.message}"
                     warnings.add(msg)
+                    BlackBoxLogger.logStructured(
+                        eventName = DiagnosticEventNames.BACKUP_CLOUD_MIRROR_RESULT,
+                        severity = DiagnosticSeverity.WARN,
+                        category = BlackBoxCategory.SYSTEM,
+                        component = "BACKUP_WORKER",
+                        operation = "cloud_mirror",
+                        outcome = DiagnosticOutcome.FAILURE,
+                        errorClass = err::class.java.simpleName,
+                        message = "Cloud backup mirror failed: ${err::class.java.simpleName}"
+                    )
                     AppEventLogger.warn(EventCategory.SYSTEM, "Auto-backup $msg")
                     BackupHistoryStore.append(
                         app,
@@ -277,6 +334,16 @@ class BackupWorker(
             Result.success()
         } catch (ce: CancellationException) {
             // Worker interrupted by OS (Doze, process kill, battery saver) — staging already cleaned
+            BlackBoxLogger.logStructured(
+                eventName = DiagnosticEventNames.BACKUP_INTERRUPTED,
+                severity = DiagnosticSeverity.INFO,
+                category = BlackBoxCategory.SYSTEM,
+                component = "BACKUP_WORKER",
+                operation = "auto_backup",
+                outcome = DiagnosticOutcome.CANCELLED,
+                reasonCode = "cancellation_exception",
+                message = "Auto-backup worker interrupted safely"
+            )
             AppEventLogger.warn(EventCategory.SYSTEM, "Auto-backup worker interrupted — safe to retry")
             throw ce
         } finally {

@@ -8,7 +8,8 @@ data class PrecreateSessionInfo(
     val workingHost: String,
     val returnType: Int,
     val missingBlockIndices: Set<Int>,
-    val isRapidUploadHit: Boolean
+    val isRapidUploadHit: Boolean,
+    val hasExplicitBlockList: Boolean = false
 ) {
     /**
      * Returns true when `/api/precreate` reports that ALL chunks are already cached on TeraBox
@@ -259,10 +260,11 @@ object TeraBoxSessionTracker {
         val uploadId = preJson.optString("uploadid")
         val returnType = preJson.optInt("return_type", 1)
         val isRapid = returnType == 2
+        val arr = preJson.optJSONArray("block_list")
+        val hasExplicit = isRapid || arr != null
         val missing = if (isRapid) {
             emptySet()
         } else {
-            val arr = preJson.optJSONArray("block_list")
             if (arr == null) {
                 (0 until totalChunks).toSet()
             } else {
@@ -279,8 +281,22 @@ object TeraBoxSessionTracker {
             workingHost = workingHost,
             returnType = returnType,
             missingBlockIndices = missing,
-            isRapidUploadHit = isRapid
+            isRapidUploadHit = isRapid,
+            hasExplicitBlockList = hasExplicit
         )
+    }
+
+    /**
+     * Returns true ONLY when the server explicitly returned a `block_list` (or `return_type == 2`)
+     * confirming that [chunkIndex] is already stored on the server. Never guesses on omitted lists.
+     */
+    fun isChunkConfirmedOnServer(
+        chunkIndex: Int,
+        sessionInfo: PrecreateSessionInfo?
+    ): Boolean {
+        if (sessionInfo == null) return false
+        if (sessionInfo.isRapidUploadHit) return true
+        return sessionInfo.hasExplicitBlockList && chunkIndex !in sessionInfo.missingBlockIndices
     }
 
     /**

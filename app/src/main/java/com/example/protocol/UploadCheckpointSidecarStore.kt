@@ -1,6 +1,9 @@
 package com.example.protocol
 
 import android.content.Context
+import com.example.diagnostics.BlackBoxCategory
+import com.example.diagnostics.BlackBoxLevel
+import com.example.diagnostics.BlackBoxLogger
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -350,6 +353,17 @@ class UploadCheckpointSidecarStore(
                     hasAnySegmentLocked(fileRowId)
                 if (hadAny) {
                     deleteAllFilesLocked(fileRowId)
+                    BlackBoxLogger.logStructured(
+                        eventName = com.example.diagnostics.DiagnosticEventNames.CHUNK_CHECKPOINT_CORRUPTED,
+                        severity = com.example.diagnostics.DiagnosticSeverity.WARN,
+                        category = BlackBoxCategory.FILE_OP,
+                        component = "SIDECAR",
+                        operation = "reconcile",
+                        outcome = com.example.diagnostics.DiagnosticOutcome.RECOVERED,
+                        reasonCode = "orphaned_sidecar_cleaned",
+                        transferIdRaw = fileRowId,
+                        safeMessage = "Cleaned orphaned checkpoint sidecar (no matching Room checkpoint)"
+                    )
                     return SidecarReconcileResult(
                         status = SidecarReconcileStatus.ORPHANED_SIDECAR_CLEANED,
                         sidecar = null,
@@ -375,6 +389,18 @@ class UploadCheckpointSidecarStore(
                         val committed = commitPendingWrite(fileRowId, pendingMeta.generation, pendingMeta.txId)
                         if (committed) {
                             val recovered = readLocked(fileRowId)
+                            BlackBoxLogger.logStructured(
+                                eventName = com.example.diagnostics.DiagnosticEventNames.CHUNK_CHECKPOINT_ROLLED_FORWARD,
+                                severity = com.example.diagnostics.DiagnosticSeverity.INFO,
+                                category = BlackBoxCategory.FILE_OP,
+                                component = "SIDECAR",
+                                operation = "reconcile",
+                                outcome = com.example.diagnostics.DiagnosticOutcome.RECOVERED,
+                                reasonCode = "pending_matched_room",
+                                transferIdRaw = fileRowId,
+                                safeMessage = "Rolled forward pending checkpoint sidecar gen=${pendingMeta.generation}",
+                                metadata = mapOf("generation" to pendingMeta.generation)
+                            )
                             return SidecarReconcileResult(
                                 status = SidecarReconcileStatus.ROLLED_FORWARD_PENDING,
                                 sidecar = recovered,
@@ -389,6 +415,18 @@ class UploadCheckpointSidecarStore(
                     if (committed != null &&
                         (committed.expectedUploadId.isBlank() || committed.expectedUploadId == roomUploadId)
                     ) {
+                        BlackBoxLogger.logStructured(
+                            eventName = com.example.diagnostics.DiagnosticEventNames.CHUNK_CHECKPOINT_ROLLED_BACK,
+                            severity = com.example.diagnostics.DiagnosticSeverity.WARN,
+                            category = BlackBoxCategory.FILE_OP,
+                            component = "SIDECAR",
+                            operation = "reconcile",
+                            outcome = com.example.diagnostics.DiagnosticOutcome.RECOVERED,
+                            reasonCode = "incomplete_pending_discarded",
+                            transferIdRaw = fileRowId,
+                            safeMessage = "Rolled back incomplete pending sidecar gen=${pendingMeta.generation}, kept gen=${committed.generation}",
+                            metadata = mapOf("discarded_gen" to pendingMeta.generation, "kept_gen" to committed.generation)
+                        )
                         return SidecarReconcileResult(
                             status = SidecarReconcileStatus.ROLLED_BACK_PENDING,
                             sidecar = committed,
@@ -407,6 +445,18 @@ class UploadCheckpointSidecarStore(
                 if (prevFallback != null &&
                     (prevFallback.expectedUploadId.isBlank() || prevFallback.expectedUploadId == roomUploadId)
                 ) {
+                    BlackBoxLogger.logStructured(
+                        eventName = com.example.diagnostics.DiagnosticEventNames.CHUNK_CHECKPOINT_RECONCILED,
+                        severity = com.example.diagnostics.DiagnosticSeverity.WARN,
+                        category = BlackBoxCategory.FILE_OP,
+                        component = "SIDECAR",
+                        operation = "reconcile",
+                        outcome = com.example.diagnostics.DiagnosticOutcome.RECOVERED,
+                        reasonCode = "prev_fallback_after_corrupt_primary",
+                        transferIdRaw = fileRowId,
+                        safeMessage = "Recovered previous committed sidecar gen=${prevFallback.generation} after primary corruption",
+                        metadata = mapOf("kept_gen" to prevFallback.generation)
+                    )
                     return SidecarReconcileResult(
                         status = SidecarReconcileStatus.ROLLED_BACK_PENDING,
                         sidecar = prevFallback,

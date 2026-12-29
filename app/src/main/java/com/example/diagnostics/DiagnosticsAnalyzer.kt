@@ -64,6 +64,19 @@ data class DiagnosticsReport(
     val overheatEvents: Int = 0,
     val networkDropEvents: Int = 0,
     val logsFolderBytes: Long = 0L,
+    val retentionLimitMb: Int = DiagnosticSchema.DEFAULT_RETENTION_MB,
+    val eventSchemaVersion: Int = DiagnosticSchema.EVENT_SCHEMA_VERSION,
+    val warningCount: Int = 0,
+    val criticalCount: Int = 0,
+    val corruptedLinesSkipped: Int = 0,
+    val sessionFailureCount: Int = 0,
+    val safStagingFailureCount: Int = 0,
+    val checkpointRecoveryCount: Int = 0,
+    val duplicateRetransmitBytes: Long = 0L,
+    val remoteAckReusedBytes: Long = 0L,
+    val topErrorCategories: Map<String, Int> = emptyMap(),
+    val recentFailures: List<String> = emptyList(),
+    val separatedMetrics: SeparatedTransferMetrics = SeparatedTransferMetrics(),
     val insights: List<DiagnosticInsight> = emptyList(),
     val summaryText: String = ""
 )
@@ -108,8 +121,15 @@ object DiagnosticsAnalyzer {
         tierLabel: String = "STANDARD"
     ): DiagnosticsReport {
         var totalEvents = 0
+        var warningCount = 0
         var errorCount = 0
         var crashCount = 0
+        var corruptedLines = 0
+        var sessionFailures = 0
+        var safStagingFailures = 0
+        var checkpointRecoveries = 0
+        val errorByCategory = HashMap<String, Int>()
+        val recentFailures = ArrayDeque<String>(24)
         var trimCount = 0
         var criticalTrimCount = 0
         var lowRamSamples = 0
@@ -154,15 +174,44 @@ object DiagnosticsAnalyzer {
                     while (true) {
                         val line = reader.readLine() ?: break
                         if (line.isBlank()) continue
-                        val obj = runCatching { JSONObject(line) }.getOrNull() ?: continue
+                        val obj = runCatching { JSONObject(line) }.getOrNull()
+                        if (obj == null) {
+                            corruptedLines++
+                            continue
+                        }
                         totalEvents++
                         val lvl = obj.optString("level")
+                        val sev = obj.optString("sev", lvl)
                         val cat = obj.optString("cat")
+                        val eventName = obj.optString("event", "")
                         val msg = obj.optString("msg")
                         val meta = obj.optJSONObject("meta")
 
-                        if (lvl == "CRASH" || cat == "CRASH") crashCount++
-                        else if (lvl == "ERROR") errorCount++
+                        if (sev == "CRITICAL" || lvl == "CRASH" || cat == "CRASH") {
+                            crashCount++
+                            errorByCategory[cat.ifBlank { "CRASH" }] = (errorByCategory[cat.ifBlank { "CRASH" }] ?: 0) + 1
+                            if (recentFailures.size >= 20) recentFailures.removeFirst()
+                            recentFailures.addLast("[CRITICAL] ${eventName.ifBlank { cat }}: ${BlackBoxLogger.redactSecrets(msg).take(140)}")
+                        } else if (sev == "ERROR" || lvl == "ERROR") {
+                            errorCount++
+                            errorByCategory[cat.ifBlank { "ERROR" }] = (errorByCategory[cat.ifBlank { "ERROR" }] ?: 0) + 1
+                            if (recentFailures.size >= 20) recentFailures.removeFirst()
+                            recentFailures.addLast("[ERROR] ${eventName.ifBlank { cat }}: ${BlackBoxLogger.redactSecrets(msg).take(140)}")
+                        } else if (sev == "WARN" || lvl == "WARN") {
+                            warningCount++
+                        }
+
+                        when (eventName) {
+                            DiagnosticEventNames.TERABOX_SESSION_EXPIRED,
+                            DiagnosticEventNames.TERABOX_SESSION_REFRESH_FAILED -> sessionFailures++
+                            DiagnosticEventNames.SAF_STAGING_FAILED,
+                            DiagnosticEventNames.SAF_STAGING_PREFLIGHT_BLOCKED,
+                            DiagnosticEventNames.SAF_STAGING_CAPACITY_EXCEEDED -> safStagingFailures++
+                            DiagnosticEventNames.CHUNK_CHECKPOINT_RECONCILED,
+                            DiagnosticEventNames.CHUNK_CHECKPOINT_ROLLED_BACK,
+                            DiagnosticEventNames.CHUNK_CHECKPOINT_ROLLED_FORWARD,
+                            DiagnosticEventNames.FASTRESUME_BACKUP_RESTORED -> checkpointRecoveries++
+                        }
 
                         when (cat) {
                             "SYSTEM" -> {
@@ -452,10 +501,21 @@ object DiagnosticsAnalyzer {
             )
         }
 
+        val retentionMb = (BlackBoxLogger.maxLogsDirBytes / (1024L * 1024L)).toInt().coerceAtLeast(15)
+        val sepMetrics = BlackBoxLogger.separatedMetrics.value
+        val sortedErrorCats = errorByCategory.entries
+            .sortedByDescending { it.value }
+            .associate { it.key to it.value }
+
         val summary = buildSummaryText(
             totalEvents = totalEvents,
+            warningCount = warningCount,
             errorCount = errorCount,
             crashCount = crashCount,
+            corruptedLines = corruptedLines,
+            sessionFailures = sessionFailures,
+            safStagingFailures = safStagingFailures,
+            checkpointRecoveries = checkpointRecoveries,
             trimCount = trimCount,
             criticalTrimCount = criticalTrimCount,
             lowRamSamples = lowRamSamples,
@@ -483,6 +543,9 @@ object DiagnosticsAnalyzer {
             overheadPct = overheadPct,
             idleSamples = idleSamples,
             logsBytes = logsBytes,
+            retentionMb = retentionMb,
+            sepMetrics = sepMetrics,
+            topErrorCategories = sortedErrorCats,
             insights = insights
         )
 
@@ -524,6 +587,19 @@ object DiagnosticsAnalyzer {
             overheatEvents = overheatEvents,
             networkDropEvents = networkDropEvents,
             logsFolderBytes = logsBytes,
+            retentionLimitMb = retentionMb,
+            eventSchemaVersion = DiagnosticSchema.EVENT_SCHEMA_VERSION,
+            warningCount = warningCount,
+            criticalCount = crashCount,
+            corruptedLinesSkipped = corruptedLines,
+            sessionFailureCount = sessionFailures,
+            safStagingFailureCount = safStagingFailures,
+            checkpointRecoveryCount = checkpointRecoveries,
+            duplicateRetransmitBytes = sepMetrics.duplicateBytesRetransmitted,
+            remoteAckReusedBytes = sepMetrics.remoteBytesReused,
+            topErrorCategories = sortedErrorCats,
+            recentFailures = recentFailures.toList(),
+            separatedMetrics = sepMetrics,
             insights = insights,
             summaryText = summary
         )
@@ -539,8 +615,13 @@ object DiagnosticsAnalyzer {
 
     private fun buildSummaryText(
         totalEvents: Int,
+        warningCount: Int,
         errorCount: Int,
         crashCount: Int,
+        corruptedLines: Int,
+        sessionFailures: Int,
+        safStagingFailures: Int,
+        checkpointRecoveries: Int,
         trimCount: Int,
         criticalTrimCount: Int,
         lowRamSamples: Int,
@@ -568,15 +649,19 @@ object DiagnosticsAnalyzer {
         overheadPct: Float,
         idleSamples: Int,
         logsBytes: Long,
+        retentionMb: Int,
+        sepMetrics: SeparatedTransferMetrics,
+        topErrorCategories: Map<String, Int>,
         insights: List<DiagnosticInsight>
     ): String = buildString {
         val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
         appendLine("==============================================")
         appendLine("  UK UPLOADER 2 — DIAGNOSTICS SUMMARY REPORT")
-        appendLine("  Generated: $ts")
+        appendLine("  Event Schema: v${DiagnosticSchema.EVENT_SCHEMA_VERSION} | Generated: $ts")
         appendLine("==============================================")
-        appendLine("Events scanned     : $totalEvents")
-        appendLine("Errors / Crashes   : $errorCount / $crashCount")
+        appendLine("Events scanned     : $totalEvents (corrupted skipped: $corruptedLines)")
+        appendLine("Warn/Err/Critical  : $warningCount / $errorCount / $crashCount")
+        appendLine("Session failures   : $sessionFailures | SAF staging blocks/fails: $safStagingFailures | Checkpoint recoveries: $checkpointRecoveries")
         appendLine("Memory trim alerts : $trimCount (critical: $criticalTrimCount, minFree: ${if (minFreeRamMb > 0) "${minFreeRamMb} MB" else "n/a"}, <350MB: $lowRamSamples)")
         if (peakPssMb > 0 || peakRssMb > 0 || peakNativeHeapMb > 0) {
             appendLine("Peak process memory: PSS=${if (peakPssMb > 0) "${peakPssMb}MB" else "n/a"} RSS=${if (peakRssMb > 0) "${peakRssMb}MB" else "n/a"} NativeHeap=${if (peakNativeHeapMb > 0) "${peakNativeHeapMb}MB" else "n/a"}")
@@ -588,9 +673,13 @@ object DiagnosticsAnalyzer {
         appendLine("Scheduling         : maxQueueWait=${maxQueueWaitMs}ms | concurrencyChanges=$concurrencyChanges")
         appendLine("Download avg / peak: ${avgDl / 1024} KB/s / ${peakDl / 1024} KB/s")
         appendLine("Upload avg / peak  : ${avgUl / 1024} KB/s / ${peakUl / 1024} KB/s")
+        appendLine("Separated bytes    : read=${sepMetrics.sourceBytesRead} stage=${sepMetrics.stagingBytesWritten} net=${sepMetrics.networkBytesTransmitted} ack=${sepMetrics.remoteBytesAcked} reused=${sepMetrics.remoteBytesReused} dup=${sepMetrics.duplicateBytesRetransmitted} del=${sepMetrics.sandboxBytesDeleted}")
         appendLine("Protocol overhead  : ${String.format(Locale.US, "%.1f", overheadPct)}%")
         appendLine("Idle time (~1m ea) : $idleSamples min")
-        appendLine("Log folder usage   : ${String.format(Locale.US, "%.2f", logsBytes / (1024.0 * 1024.0))} MB / 15.00 MB cap")
+        appendLine("Log folder usage   : ${String.format(Locale.US, "%.2f", logsBytes / (1024.0 * 1024.0))} MB / $retentionMb.00 MB cap")
+        if (topErrorCategories.isNotEmpty()) {
+            appendLine("Top error cats     : ${topErrorCategories.entries.take(5).joinToString(", ") { "${it.key}=${it.value}" }}")
+        }
         appendLine()
         appendLine("OPTIMIZATION INSIGHTS:")
         insights.forEachIndexed { idx, ins ->

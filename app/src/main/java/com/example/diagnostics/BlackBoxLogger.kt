@@ -148,26 +148,63 @@ data class BlackBoxEvent(
     val fileId: String = "",
     val state: String = "",
     val recoveryStatus: String = "",
-    val monotonicMs: Long = -1L
+    val monotonicMs: Long = -1L,
+    // v2 structured observability fields (omitted from JSON when empty/unset)
+    val schemaVersion: Int = DiagnosticSchema.EVENT_SCHEMA_VERSION,
+    val eventName: String = "",
+    val sequenceNumber: Long = -1L,
+    val operation: String = "",
+    val outcome: String = "",
+    val reasonCode: String = "",
+    val sessionId: String = "",
+    val correlationId: String = "",
+    val transferIdHash: String = "",
+    val torrentIdHash: String = "",
+    val durationMs: Long = -1L,
+    val retryAttempt: Int = -1,
+    val previousState: String = "",
+    val newState: String = "",
+    val errorClass: String = ""
 ) {
+    val severity: DiagnosticSeverity
+        get() = DiagnosticSeverity.fromBlackBoxLevel(level)
+
     fun formatTerminalLine(): String {
         val ts = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date(timestampMs))
         val sub = if (subsystem.isNotBlank()) "[$subsystem] " else ""
+        val ev = if (eventName.isNotBlank()) "$eventName " else ""
         val op = if (operationId.isNotBlank()) "(op=$operationId) " else ""
+        val corr = if (correlationId.isNotBlank()) "(corr=$correlationId) " else ""
         val job = if (jobId.isNotBlank()) "(job=$jobId) " else ""
         val rec = if (recoveryStatus.isNotBlank()) " [rec=$recoveryStatus]" else ""
-        return "[$ts] [${level.tag}] [${category.tag}] $sub$op$job$message$rec"
+        return "[$ts] [${severity.tag}] [${category.tag}] $sub$ev$op$corr$job$message$rec"
     }
 
     fun toJsonLine(): String {
         val obj = JSONObject()
+        obj.put("schema_v", schemaVersion)
         obj.put("id", id)
+        if (sequenceNumber >= 0L) obj.put("seq", sequenceNumber)
         obj.put("ts", timestampMs)
         if (monotonicMs >= 0L) obj.put("mono_ms", monotonicMs)
-        obj.put("iso", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US).format(Date(timestampMs)))
+        obj.put("iso", DiagnosticCorrelation.utcIsoString(timestampMs))
         obj.put("level", level.tag)
+        obj.put("sev", severity.tag)
         obj.put("cat", category.tag)
+        if (eventName.isNotBlank()) obj.put("event", eventName)
         if (subsystem.isNotBlank()) obj.put("subsystem", subsystem)
+        if (operation.isNotBlank()) obj.put("operation", operation)
+        if (outcome.isNotBlank()) obj.put("outcome", outcome)
+        if (reasonCode.isNotBlank()) obj.put("reason_code", reasonCode)
+        if (sessionId.isNotBlank()) obj.put("session_id", sessionId)
+        if (correlationId.isNotBlank()) obj.put("corr_id", correlationId)
+        if (transferIdHash.isNotBlank()) obj.put("transfer_id_hash", transferIdHash)
+        if (torrentIdHash.isNotBlank()) obj.put("torrent_id_hash", torrentIdHash)
+        if (durationMs >= 0L) obj.put("duration_ms", durationMs)
+        if (retryAttempt >= 0) obj.put("retry", retryAttempt)
+        if (previousState.isNotBlank()) obj.put("prev_state", previousState)
+        if (newState.isNotBlank()) obj.put("new_state", newState)
+        if (errorClass.isNotBlank()) obj.put("error_class", errorClass)
         if (operationId.isNotBlank()) obj.put("op_id", operationId)
         if (jobId.isNotBlank()) obj.put("job_id", jobId)
         if (fileId.isNotBlank()) obj.put("file_id", fileId)
@@ -180,6 +217,22 @@ data class BlackBoxEvent(
         return obj.toString()
     }
 }
+
+data class DiagnosticLoggerStats(
+    val enabled: Boolean = true,
+    val detailLevel: DiagnosticSeverity = DiagnosticSeverity.INFO,
+    val retentionLimitMb: Int = DiagnosticSchema.DEFAULT_RETENTION_MB,
+    val storageUsedBytes: Long = 0L,
+    val totalRecorded: Long = 0L,
+    val warningCount: Long = 0L,
+    val errorCount: Long = 0L,
+    val criticalCount: Long = 0L,
+    val droppedEvents: Long = 0L,
+    val droppedDebugEvents: Long = 0L,
+    val corruptedLinesRecovered: Long = 0L,
+    val lastEventTimestampMs: Long = 0L,
+    val lastEventSummary: String = ""
+)
 
 /**
  * Persistent disk-backed Black-Box Event & Telemetry Logger for UK Uploader 2.
@@ -202,16 +255,42 @@ object BlackBoxLogger {
     var maxLogsDirBytes: Long = DEFAULT_MAX_LOGS_DIR_BYTES
         private set
 
+    @Volatile
+    var loggingEnabled: Boolean = true
+
+    @Volatile
+    var minSeverity: DiagnosticSeverity = DiagnosticSeverity.INFO
+
+    @Volatile
+    var debugSampleEveryN: Int = 1 // 1 = keep all, e.g. 4 = keep 1 in 4 repetitive DEBUG events
+
+    @Volatile
+    var forceDiskFullSimulationForTests: Boolean = false
+
     fun setRetentionLimitMb(mb: Int) {
         val clamped = mb.coerceIn(5, 50)
         maxLogsDirBytes = clamped.toLong() * 1024L * 1024L
         logsDirRef?.let { enforceRotationCap(it) }
     }
 
+    fun applyConfig(enabled: Boolean, detailLevel: DiagnosticSeverity, retentionMb: Int) {
+        loggingEnabled = enabled
+        minSeverity = detailLevel
+        setRetentionLimitMb(retentionMb)
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeChannel = Channel<BlackBoxEvent>(capacity = 2048)
     private val idCounter = AtomicLong(1L)
     private val interruptionIdCounter = AtomicLong(1L)
+    private val totalRecordedCounter = AtomicLong(0L)
+    private val warningCounter = AtomicLong(0L)
+    private val errorCounter = AtomicLong(0L)
+    private val criticalCounter = AtomicLong(0L)
+    private val droppedEventsCounter = AtomicLong(0L)
+    private val droppedDebugCounter = AtomicLong(0L)
+    private val debugSampleCounter = AtomicLong(0L)
+    private val corruptedLinesCounter = AtomicLong(0L)
     private val initialized = AtomicBoolean(false)
     private val fileLock = Any()
     private val dedupLock = Any()
@@ -231,11 +310,15 @@ object BlackBoxLogger {
     private val _liveDataFlow = MutableStateFlow(DataFlowSnapshot())
     val liveDataFlow: StateFlow<DataFlowSnapshot> = _liveDataFlow.asStateFlow()
 
+    private val _separatedMetrics = MutableStateFlow(SeparatedTransferMetrics())
+    val separatedMetrics: StateFlow<SeparatedTransferMetrics> = _separatedMetrics.asStateFlow()
+
     private val _baseline = MutableStateFlow<BaselineSnapshot?>(null)
     val baseline: StateFlow<BaselineSnapshot?> = _baseline.asStateFlow()
 
     private val flowLock = Any()
     private var flowState = DataFlowSnapshot()
+    private var separatedState = SeparatedTransferMetrics()
     private val stageByOp = linkedMapOf<String, String>()
     private var dnsSumMs = 0L; private var dnsCount = 0L
     private var connSumMs = 0L; private var connCount = 0L
@@ -248,6 +331,51 @@ object BlackBoxLogger {
     var activeTorrentsSnapshotProvider: (() -> List<String>)? = null
     @Volatile
     var activeUploadsSnapshotProvider: (() -> List<String>)? = null
+
+    fun statsSnapshot(context: Context? = appContext): DiagnosticLoggerStats {
+        val newest = _events.value.firstOrNull()
+        val usedBytes = context?.let { getLogsFolderBytes(it) } ?: 0L
+        return DiagnosticLoggerStats(
+            enabled = loggingEnabled,
+            detailLevel = minSeverity,
+            retentionLimitMb = (maxLogsDirBytes / (1024L * 1024L)).toInt().coerceAtLeast(1),
+            storageUsedBytes = usedBytes,
+            totalRecorded = totalRecordedCounter.get(),
+            warningCount = warningCounter.get(),
+            errorCount = errorCounter.get(),
+            criticalCount = criticalCounter.get(),
+            droppedEvents = droppedEventsCounter.get(),
+            droppedDebugEvents = droppedDebugCounter.get(),
+            corruptedLinesRecovered = corruptedLinesCounter.get(),
+            lastEventTimestampMs = newest?.timestampMs ?: 0L,
+            lastEventSummary = newest?.let { "${it.eventName.ifBlank { it.category.tag }}: ${it.message}".take(120) }.orEmpty()
+        )
+    }
+
+    fun recordSeparatedBytes(
+        sourceRead: Long = 0L,
+        stagingWritten: Long = 0L,
+        networkTransmitted: Long = 0L,
+        remoteAcked: Long = 0L,
+        remoteReused: Long = 0L,
+        duplicateRetransmitted: Long = 0L,
+        sandboxDeleted: Long = 0L,
+        sourceReread: Long = 0L
+    ) {
+        synchronized(flowLock) {
+            separatedState = separatedState.copy(
+                sourceBytesRead = separatedState.sourceBytesRead + sourceRead.coerceAtLeast(0L),
+                stagingBytesWritten = separatedState.stagingBytesWritten + stagingWritten.coerceAtLeast(0L),
+                networkBytesTransmitted = separatedState.networkBytesTransmitted + networkTransmitted.coerceAtLeast(0L),
+                remoteBytesAcked = separatedState.remoteBytesAcked + remoteAcked.coerceAtLeast(0L),
+                remoteBytesReused = separatedState.remoteBytesReused + remoteReused.coerceAtLeast(0L),
+                duplicateBytesRetransmitted = separatedState.duplicateBytesRetransmitted + duplicateRetransmitted.coerceAtLeast(0L),
+                sandboxBytesDeleted = separatedState.sandboxBytesDeleted + sandboxDeleted.coerceAtLeast(0L),
+                sourceRereadBytes = separatedState.sourceRereadBytes + sourceReread.coerceAtLeast(0L)
+            )
+            _separatedMetrics.value = separatedState
+        }
+    }
 
     fun getLogsDirectory(context: Context): File {
         logsDirRef?.let {
@@ -270,14 +398,16 @@ object BlackBoxLogger {
     fun getSummaryFile(context: Context): File = File(getLogsDirectory(context), SUMMARY_FILE_NAME)
 
     fun init(context: Context) {
-        appContext = context.applicationContext
+        val appCtx = context.applicationContext
+        appContext = appCtx
+        DiagnosticCorrelation.initSalt(appCtx)
         if (!initialized.compareAndSet(false, true)) return
 
-        val dir = getLogsDirectory(context)
+        val dir = getLogsDirectory(appCtx)
         scope.launch {
-            loadRecentEventsIntoMemory(context)
+            loadRecentEventsIntoMemory(appCtx)
             enforceRotationCap(dir)
-            startBackgroundWriter(context)
+            startBackgroundWriter(appCtx)
         }
     }
 
@@ -311,32 +441,63 @@ object BlackBoxLogger {
         if (batch.isEmpty()) return
         val copy = batch.toList()
         batch.clear()
+        val hasCritical = copy.any { it.level == BlackBoxLevel.CRASH }
         synchronized(fileLock) {
-            runCatching {
-                val sessionFile = getTodaySessionFile(context)
-                sessionFile.parentFile?.mkdirs()
-                BufferedWriter(FileWriter(sessionFile, true), 16 * 1024).use { writer ->
+            if (forceDiskFullSimulationForTests) {
+                val dropped = copy.count { it.level != BlackBoxLevel.ERROR && it.level != BlackBoxLevel.CRASH }
+                droppedEventsCounter.addAndGet(copy.size.toLong())
+                if (dropped > 0) droppedDebugCounter.addAndGet(copy.count { it.level == BlackBoxLevel.DEBUG }.toLong())
+                return
+            }
+            val result = runCatching {
+                val dir = getLogsDirectory(context)
+                dir.mkdirs()
+                val sessionFile = rotateIfSingleFileTooLarge(dir, getTodaySessionFile(context))
+                java.io.FileOutputStream(sessionFile, true).use { fos ->
+                    val sb = StringBuilder(copy.size * 192)
                     for (ev in copy) {
-                        writer.write(ev.toJsonLine())
-                        writer.newLine()
+                        sb.append(ev.toJsonLine()).append('\n')
                     }
-                    writer.flush()
+                    fos.write(sb.toString().toByteArray(Charsets.UTF_8))
+                    fos.flush()
+                    if (hasCritical) {
+                        runCatching { fos.fd.sync() }
+                    }
                 }
-                enforceRotationCap(sessionFile.parentFile ?: getLogsDirectory(context))
+                enforceRotationCap(dir)
+            }
+            if (result.isFailure) {
+                droppedEventsCounter.addAndGet(copy.size.toLong())
             }
         }
     }
 
-    private fun enforceRotationCap(dir: File) {
+    internal fun rotateIfSingleFileTooLarge(dir: File, activeFile: File, maxFileBytes: Long = DiagnosticSchema.MAX_SINGLE_LOG_FILE_BYTES): File {
+        if (!activeFile.exists() || activeFile.length() < maxFileBytes) return activeFile
+        val base = activeFile.name.removeSuffix(".jsonl")
+        var idx = 1
+        while (idx <= 50) {
+            val rotated = File(dir, "${base}_part${idx}.jsonl")
+            if (!rotated.exists()) {
+                if (activeFile.renameTo(rotated)) {
+                    return activeFile
+                }
+                break
+            }
+            idx++
+        }
+        return activeFile
+    }
+
+    internal fun enforceRotationCap(dir: File, capBytesOverride: Long = maxLogsDirBytes) {
         runCatching {
             val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".jsonl") }
-                ?.sortedBy { it.lastModified() }
+                ?.sortedWith(compareBy<File> { it.lastModified() }.thenBy { it.name })
                 ?: return
             var totalBytes = files.sumOf { it.length() }
-            val capBytes = maxLogsDirBytes
-            if (totalBytes <= capBytes) return
+            if (totalBytes <= capBytesOverride) return
             for (old in files) {
-                if (totalBytes <= capBytes) break
+                if (totalBytes <= capBytesOverride) break
                 val sz = old.length()
                 if (old.delete()) {
                     totalBytes -= sz
@@ -345,70 +506,198 @@ object BlackBoxLogger {
         }
     }
 
-    private fun loadRecentEventsIntoMemory(context: Context) {
+    /**
+     * Parses valid JSONL records from [file], skipping any incomplete/corrupted lines
+     * (e.g., a truncated final line caused by sudden process termination).
+     */
+    internal fun loadEventsFromJsonlFile(file: File, maxEvents: Int = MAX_UI_EVENTS): Pair<List<BlackBoxEvent>, Int> {
+        if (!file.exists()) return emptyList<BlackBoxEvent>() to 0
+        var corrupted = 0
+        val parsed = ArrayList<BlackBoxEvent>()
         runCatching {
-            val file = getTodaySessionFile(context)
-            if (!file.exists()) return
-            val tail = file.readLines().takeLast(MAX_UI_EVENTS)
-            val parsed = ArrayList<BlackBoxEvent>(tail.size)
-            var maxId = 0L
+            val tail = file.readLines().takeLast(maxEvents)
             for (line in tail) {
                 if (line.isBlank()) continue
-                runCatching {
-                    val obj = JSONObject(line)
-                    val id = obj.optLong("id", idCounter.getAndIncrement())
-                    if (id > maxId) maxId = id
-                    val ts = obj.optLong("ts", System.currentTimeMillis())
-                    val lvl = runCatching { BlackBoxLevel.valueOf(obj.optString("level", "INFO")) }.getOrDefault(BlackBoxLevel.INFO)
-                    val cat = runCatching { BlackBoxCategory.valueOf(obj.optString("cat", "SYSTEM")) }.getOrDefault(BlackBoxCategory.SYSTEM)
-                    val msg = redactSecrets(obj.optString("msg", ""))
-                    val meta = obj.optJSONObject("meta")?.toString() ?: "{}"
-                    val subsystem = obj.optString("subsystem", "")
-                    val opId = obj.optString("op_id", "")
-                    val jobId = obj.optString("job_id", "")
-                    val fileId = obj.optString("file_id", "")
-                    val state = obj.optString("state", "")
-                    val recovery = obj.optString("recovery", "")
-                    val mono = obj.optLong("mono_ms", -1L)
-                    parsed.add(BlackBoxEvent(id, ts, lvl, cat, msg, meta, subsystem, opId, jobId, fileId, state, recovery, mono))
+                val obj = runCatching { JSONObject(line) }.getOrNull()
+                if (obj == null) {
+                    corrupted++
+                    continue
                 }
+                val id = obj.optLong("id", idCounter.getAndIncrement())
+                val ts = obj.optLong("ts", System.currentTimeMillis())
+                val lvl = runCatching { BlackBoxLevel.valueOf(obj.optString("level", "INFO")) }.getOrDefault(BlackBoxLevel.INFO)
+                val cat = runCatching { BlackBoxCategory.valueOf(obj.optString("cat", "SYSTEM")) }.getOrDefault(BlackBoxCategory.SYSTEM)
+                val msg = redactSecrets(obj.optString("msg", ""))
+                val meta = obj.optJSONObject("meta")?.toString() ?: "{}"
+                val subsystem = obj.optString("subsystem", "")
+                val opId = obj.optString("op_id", "")
+                val jobId = obj.optString("job_id", "")
+                val fileId = obj.optString("file_id", "")
+                val state = obj.optString("state", "")
+                val recovery = obj.optString("recovery", "")
+                val mono = obj.optLong("mono_ms", -1L)
+                parsed.add(
+                    BlackBoxEvent(
+                        id = id,
+                        timestampMs = ts,
+                        level = lvl,
+                        category = cat,
+                        message = msg,
+                        metaJson = meta,
+                        subsystem = subsystem,
+                        operationId = opId,
+                        jobId = jobId,
+                        fileId = fileId,
+                        state = state,
+                        recoveryStatus = recovery,
+                        monotonicMs = mono,
+                        schemaVersion = obj.optInt("schema_v", 1),
+                        eventName = obj.optString("event", ""),
+                        sequenceNumber = obj.optLong("seq", -1L),
+                        operation = obj.optString("operation", ""),
+                        outcome = obj.optString("outcome", ""),
+                        reasonCode = obj.optString("reason_code", ""),
+                        sessionId = obj.optString("session_id", ""),
+                        correlationId = obj.optString("corr_id", ""),
+                        transferIdHash = obj.optString("transfer_id_hash", ""),
+                        torrentIdHash = obj.optString("torrent_id_hash", ""),
+                        durationMs = obj.optLong("duration_ms", -1L),
+                        retryAttempt = obj.optInt("retry", -1),
+                        previousState = obj.optString("prev_state", ""),
+                        newState = obj.optString("new_state", ""),
+                        errorClass = obj.optString("error_class", "")
+                    )
+                )
             }
-            if (maxId >= idCounter.get()) idCounter.set(maxId + 1L)
+        }
+        return parsed to corrupted
+    }
+
+    private fun loadRecentEventsIntoMemory(context: Context) {
+        val file = getTodaySessionFile(context)
+        val (parsed, corrupted) = loadEventsFromJsonlFile(file, MAX_UI_EVENTS)
+        if (corrupted > 0) corruptedLinesCounter.addAndGet(corrupted.toLong())
+        val maxId = parsed.maxOfOrNull { it.id } ?: 0L
+        if (maxId >= idCounter.get()) idCounter.set(maxId + 1L)
+        if (parsed.isNotEmpty()) {
             _events.value = parsed.asReversed()
         }
     }
 
-    private val SENSITIVE_KEY_REGEX = Regex(
-        "(?i)^(password|passwd|pwd|proxy[_-]?password|secret|token|auth|authorization|cookie|set-cookie|ndus|ndut[_-]?fmt|bduss|stoken|jstoken|bdstoken|api[_-]?key|pin|credential|session[_-]?cookie|sig|sign)$"
-    )
-    private val SENSITIVE_PARAM_REGEX = Regex(
-        "(?i)(ndus|ndut[_-]?fmt|bduss|stoken|jsToken|bdstoken|password|passwd|pwd|proxy[_-]?password|secret|token|access_token|auth_token|api[_-]?key|uploadid|cookie|session[_-]?cookie|sig|sign)=([^&\\s;\"']+)"
-    )
-    private val JSON_SECRET_REGEX = Regex(
-        "(?i)\"(password|passwd|pwd|proxy[_-]?password|secret|token|access_token|auth_token|api[_-]?key|cookie|set-cookie|authorization|ndus|ndut[_-]?fmt|bduss|stoken|jsToken|bdstoken|uploadid|session[_-]?cookie)\"\\s*:\\s*\"[^\"]*\""
-    )
-    private val BEARER_REGEX = Regex("(?i)(Bearer|Basic)\\s+[A-Za-z0-9._~+/=-]+")
-    private val COOKIE_HEADER_REGEX = Regex("(?i)(Cookie|Set-Cookie|Authorization)\\s*:\\s*[^\\r\\n]+")
-
     /**
      * Strips passwords, auth tokens, cookies, ndus/BDUSS/stoken/jsToken/bdstoken, Bearer/Basic headers,
-     * JSON secret fields, and raw uploadid/signature values before persisting or displaying any diagnostic string.
+     * URL query strings, content:// document URIs, local filesystem paths, peer IPs, full SHA-256 hashes,
+     * magnet tokens, JSON secret fields, and raw uploadid/signature values.
      */
-    fun redactSecrets(raw: String): String {
-        if (raw.isBlank()) return raw
-        var out = COOKIE_HEADER_REGEX.replace(raw) { m -> "${m.groupValues[1]}: [REDACTED]" }
-        out = BEARER_REGEX.replace(out) { m -> "${m.groupValues[1]} [REDACTED]" }
-        out = JSON_SECRET_REGEX.replace(out) { m -> "\"${m.groupValues[1]}\":\"[REDACTED]\"" }
-        out = SENSITIVE_PARAM_REGEX.replace(out) { m -> "${m.groupValues[1]}=[REDACTED]" }
-        return out
-    }
+    fun redactSecrets(raw: String): String = DiagnosticRedactor.redact(raw)
 
     fun shortOpId(prefix: String, key: String): String {
         val hash = Integer.toHexString(key.hashCode()).padStart(8, '0').takeLast(6)
         return "${prefix}_$hash"
     }
 
-    private fun safeMonotonicMs(): Long = runCatching { android.os.SystemClock.elapsedRealtime() }.getOrDefault(-1L)
+    private fun safeMonotonicMs(): Long = DiagnosticCorrelation.safeElapsedRealtimeMs()
+
+    fun flushNowForTests(context: Context) {
+        val batch = ArrayList<BlackBoxEvent>()
+        while (true) {
+            val ev = writeChannel.tryReceive().getOrNull() ?: break
+            batch.add(ev)
+        }
+        flushBatch(context, batch)
+    }
+
+    fun writeEventDirectSync(context: Context, event: BlackBoxEvent) {
+        flushBatch(context, mutableListOf(event))
+    }
+
+    /**
+     * Structured v2 event logger supporting correlation IDs, salted hashed identifiers,
+     * outcomes, reason codes, state transitions, duration, retry counts, and allowlisted metadata.
+     */
+    fun logStructured(
+        eventName: String,
+        severity: DiagnosticSeverity,
+        category: BlackBoxCategory,
+        component: String,
+        message: String,
+        operation: String = "",
+        outcome: DiagnosticOutcome? = null,
+        reasonCode: String = "",
+        correlationId: String = "",
+        transferIdRaw: String = "",
+        torrentIdRaw: String = "",
+        durationMs: Long = -1L,
+        retryAttempt: Int = -1,
+        previousState: String = "",
+        newState: String = "",
+        errorClass: String = "",
+        meta: Map<String, Any?> = emptyMap(),
+        operationId: String = "",
+        jobId: String = "",
+        fileId: String = "",
+        recoveryStatus: String = ""
+    ) {
+        logInternal(
+            level = severity.toBlackBoxLevel(),
+            category = category,
+            message = message,
+            meta = meta,
+            subsystem = component,
+            operationId = operationId.ifBlank { correlationId },
+            jobId = jobId,
+            fileId = fileId,
+            state = newState.ifBlank { "" },
+            recoveryStatus = recoveryStatus,
+            eventName = eventName,
+            operation = operation,
+            outcome = outcome?.tag.orEmpty(),
+            reasonCode = reasonCode,
+            correlationId = correlationId,
+            transferIdHash = if (transferIdRaw.isNotBlank()) DiagnosticCorrelation.hashId("tr", transferIdRaw) else "",
+            torrentIdHash = if (torrentIdRaw.isNotBlank()) DiagnosticCorrelation.hashId("tor", torrentIdRaw) else "",
+            durationMs = durationMs,
+            retryAttempt = retryAttempt,
+            previousState = previousState,
+            newState = newState,
+            errorClass = errorClass
+        )
+    }
+
+    /**
+     * Records a state transition ONLY if [previousState] != [newState].
+     */
+    fun recordStateTransition(
+        eventName: String,
+        category: BlackBoxCategory,
+        component: String,
+        previousState: String,
+        newState: String,
+        reasonCode: String = "",
+        correlationId: String = "",
+        transferIdRaw: String = "",
+        torrentIdRaw: String = "",
+        severity: DiagnosticSeverity = DiagnosticSeverity.INFO,
+        meta: Map<String, Any?> = emptyMap()
+    ): Boolean {
+        if (previousState == newState) return false
+        logStructured(
+            eventName = eventName,
+            severity = severity,
+            category = category,
+            component = component,
+            message = "$previousState -> $newState" + if (reasonCode.isNotBlank()) " ($reasonCode)" else "",
+            outcome = DiagnosticOutcome.UPDATED,
+            reasonCode = reasonCode,
+            correlationId = correlationId,
+            transferIdRaw = transferIdRaw,
+            torrentIdRaw = torrentIdRaw,
+            previousState = previousState,
+            newState = newState,
+            meta = meta
+        )
+        return true
+    }
 
     fun log(
         level: BlackBoxLevel,
@@ -422,6 +711,59 @@ object BlackBoxLogger {
         state: String = "",
         recoveryStatus: String = ""
     ) {
+        logInternal(
+            level = level,
+            category = category,
+            message = message,
+            meta = meta,
+            subsystem = subsystem,
+            operationId = operationId,
+            jobId = jobId,
+            fileId = fileId,
+            state = state,
+            recoveryStatus = recoveryStatus
+        )
+    }
+
+    private fun logInternal(
+        level: BlackBoxLevel,
+        category: BlackBoxCategory,
+        message: String,
+        meta: Map<String, Any?>,
+        subsystem: String,
+        operationId: String,
+        jobId: String,
+        fileId: String,
+        state: String,
+        recoveryStatus: String,
+        eventName: String = "",
+        operation: String = "",
+        outcome: String = "",
+        reasonCode: String = "",
+        correlationId: String = "",
+        transferIdHash: String = "",
+        torrentIdHash: String = "",
+        durationMs: Long = -1L,
+        retryAttempt: Int = -1,
+        previousState: String = "",
+        newState: String = "",
+        errorClass: String = ""
+    ) {
+        val sev = DiagnosticSeverity.fromBlackBoxLevel(level)
+        // Always retain CRITICAL/CRASH even if user lowers detail level; respect enabled flag otherwise
+        if (!loggingEnabled && sev != DiagnosticSeverity.CRITICAL) return
+        if (sev.priority < minSeverity.priority && sev != DiagnosticSeverity.CRITICAL) return
+
+        // Configurable DEBUG sampling to prevent repetitive noise on constrained devices
+        if (sev == DiagnosticSeverity.DEBUG && debugSampleEveryN > 1) {
+            val n = debugSampleCounter.getAndIncrement()
+            if (n % debugSampleEveryN.toLong() != 0L) {
+                droppedDebugCounter.incrementAndGet()
+                droppedEventsCounter.incrementAndGet()
+                return
+            }
+        }
+
         val cleanMsg = redactSecrets(message.replace('\r', ' ').replace('\n', ' ').trim()).take(480)
         if (cleanMsg.isEmpty()) return
 
@@ -429,9 +771,9 @@ object BlackBoxLogger {
         val nowWall = System.currentTimeMillis()
         val nowMono = safeMonotonicMs()
 
-        // Duplicate suppression for rapid identical INFO/DEBUG events (never drops WARN/ERROR/CRASH or state transitions)
-        if ((level == BlackBoxLevel.INFO || level == BlackBoxLevel.DEBUG) && state.isBlank()) {
-            val dedupKey = "${category.tag}|$resolvedSub|$operationId|$cleanMsg"
+        // Duplicate suppression for rapid identical INFO/DEBUG events (never drops WARN/ERROR/CRITICAL or state transitions)
+        if ((level == BlackBoxLevel.INFO || level == BlackBoxLevel.DEBUG) && state.isBlank() && previousState.isBlank()) {
+            val dedupKey = "${category.tag}|$resolvedSub|$eventName|$operationId|$cleanMsg"
             synchronized(dedupLock) {
                 val lastTs = recentDedupKeys[dedupKey]
                 if (lastTs != null && (nowWall - lastTs) in 0L..DUPLICATE_WINDOW_MS) {
@@ -445,19 +787,7 @@ object BlackBoxLogger {
         }
 
         val metaJson = if (meta.isEmpty()) "{}" else runCatching {
-            JSONObject().apply {
-                meta.forEach { (k, v) ->
-                    if (v != null) {
-                        if (SENSITIVE_KEY_REGEX.matches(k)) {
-                            put(k, "[REDACTED]")
-                        } else if (v is String) {
-                            put(k, redactSecrets(v))
-                        } else {
-                            put(k, v)
-                        }
-                    }
-                }
-            }.toString()
+            DiagnosticRedactor.sanitizeMetadata(meta).toString()
         }.getOrDefault("{}")
 
         val ev = BlackBoxEvent(
@@ -473,14 +803,40 @@ object BlackBoxLogger {
             fileId = fileId,
             state = state,
             recoveryStatus = recoveryStatus,
-            monotonicMs = nowMono
+            monotonicMs = nowMono,
+            schemaVersion = DiagnosticSchema.EVENT_SCHEMA_VERSION,
+            eventName = eventName.ifBlank { meta["op"]?.toString().orEmpty() },
+            sequenceNumber = DiagnosticCorrelation.nextSequenceNumber(),
+            operation = operation,
+            outcome = outcome,
+            reasonCode = reasonCode,
+            sessionId = DiagnosticCorrelation.processSessionId,
+            correlationId = correlationId,
+            transferIdHash = transferIdHash,
+            torrentIdHash = torrentIdHash,
+            durationMs = durationMs,
+            retryAttempt = retryAttempt,
+            previousState = previousState,
+            newState = newState,
+            errorClass = errorClass
         )
-        val cur = _events.value
-        val next = ArrayList<BlackBoxEvent>(minOf(cur.size + 1, MAX_UI_EVENTS))
-        next.add(ev)
-        val keep = minOf(cur.size, MAX_UI_EVENTS - 1)
-        for (i in 0 until keep) next.add(cur[i])
-        _events.value = next
+
+        totalRecordedCounter.incrementAndGet()
+        when (sev) {
+            DiagnosticSeverity.WARN -> warningCounter.incrementAndGet()
+            DiagnosticSeverity.ERROR -> errorCounter.incrementAndGet()
+            DiagnosticSeverity.CRITICAL -> criticalCounter.incrementAndGet()
+            else -> {}
+        }
+
+        synchronized(this) {
+            val cur = _events.value
+            val next = ArrayList<BlackBoxEvent>(minOf(cur.size + 1, MAX_UI_EVENTS))
+            next.add(ev)
+            val keep = minOf(cur.size, MAX_UI_EVENTS - 1)
+            for (i in 0 until keep) next.add(cur[i])
+            _events.value = next
+        }
 
         if (level == BlackBoxLevel.ERROR || level == BlackBoxLevel.CRASH) {
             synchronized(flowLock) {
@@ -489,7 +845,15 @@ object BlackBoxLogger {
             }
         }
 
-        writeChannel.trySend(ev)
+        val sent = writeChannel.trySend(ev)
+        if (sent.isFailure) {
+            if (sev == DiagnosticSeverity.CRITICAL) {
+                appContext?.let { ctx -> writeEventDirectSync(ctx, ev) }
+            } else {
+                droppedEventsCounter.incrementAndGet()
+                if (sev == DiagnosticSeverity.DEBUG) droppedDebugCounter.incrementAndGet()
+            }
+        }
     }
 
     fun recordDataFlow(
@@ -517,14 +881,26 @@ object BlackBoxLogger {
             when (stage) {
                 DataFlowStage.PIECE_DOWNLOAD -> if (bytesDelta > 0L) s = s.copy(torrentBytesReceived = s.torrentBytesReceived + bytesDelta)
                 DataFlowStage.DISK_WRITE -> if (bytesDelta > 0L) s = s.copy(torrentBytesWritten = s.torrentBytesWritten + bytesDelta)
-                DataFlowStage.STORAGE_READ -> if (bytesDelta > 0L) s = s.copy(uploadBytesRead = s.uploadBytesRead + bytesDelta)
-                DataFlowStage.NET_TRANSMIT -> if (bytesDelta > 0L) s = s.copy(uploadBytesTransmitted = s.uploadBytesTransmitted + bytesDelta)
+                DataFlowStage.STORAGE_READ -> if (bytesDelta > 0L) {
+                    s = s.copy(uploadBytesRead = s.uploadBytesRead + bytesDelta)
+                    separatedState = separatedState.copy(sourceBytesRead = separatedState.sourceBytesRead + bytesDelta)
+                }
+                DataFlowStage.NET_TRANSMIT -> if (bytesDelta > 0L) {
+                    s = s.copy(uploadBytesTransmitted = s.uploadBytesTransmitted + bytesDelta)
+                    separatedState = separatedState.copy(networkBytesTransmitted = separatedState.networkBytesTransmitted + bytesDelta)
+                }
                 DataFlowStage.SERVER_ACK -> {
-                    if (bytesDelta > 0L) s = s.copy(uploadBytesAcked = s.uploadBytesAcked + bytesDelta)
+                    if (bytesDelta > 0L) {
+                        s = s.copy(uploadBytesAcked = s.uploadBytesAcked + bytesDelta)
+                        separatedState = separatedState.copy(remoteBytesAcked = separatedState.remoteBytesAcked + bytesDelta)
+                    }
                     if (durationMs >= 0L) {
                         srvSumMs += durationMs; srvCount++
                         s = s.copy(serverRespAvgMs = srvSumMs / srvCount)
                     }
+                }
+                DataFlowStage.LOCAL_CLEANUP -> if (bytesDelta > 0L) {
+                    separatedState = separatedState.copy(sandboxBytesDeleted = separatedState.sandboxBytesDeleted + bytesDelta)
                 }
                 DataFlowStage.MERGE_CREATE -> if (durationMs >= 0L) {
                     mergeSumMs += durationMs; mergeCount++
@@ -542,6 +918,7 @@ object BlackBoxLogger {
             }
             flowState = s
             _liveDataFlow.value = s
+            _separatedMetrics.value = separatedState
         }
         val meta = HashMap<String, Any?>(5)
         meta["op"] = "DATA_FLOW_${stage.name}"
@@ -576,7 +953,13 @@ object BlackBoxLogger {
             if (connectMs >= 0L) { connSumMs += connectMs; connCount++; s = s.copy(connectAvgMs = connSumMs / connCount) }
             if (chunkMs >= 0L) { chunkSumMs += chunkMs; chunkCount++; s = s.copy(chunkAvgMs = chunkSumMs / chunkCount) }
             if (retryDelta > 0L) s = s.copy(retryCount = s.retryCount + retryDelta)
-            if (retransmitBytes > 0L) s = s.copy(retransmittedBytes = s.retransmittedBytes + retransmitBytes)
+            if (retransmitBytes > 0L) {
+                s = s.copy(retransmittedBytes = s.retransmittedBytes + retransmitBytes)
+                separatedState = separatedState.copy(
+                    duplicateBytesRetransmitted = separatedState.duplicateBytesRetransmitted + retransmitBytes
+                )
+                _separatedMetrics.value = separatedState
+            }
             flowState = s
             _liveDataFlow.value = s
         }
@@ -701,6 +1084,7 @@ object BlackBoxLogger {
     fun resetDataFlowForTest() {
         synchronized(flowLock) {
             flowState = DataFlowSnapshot()
+            separatedState = SeparatedTransferMetrics()
             stageByOp.clear()
             dnsSumMs = 0L; dnsCount = 0L
             connSumMs = 0L; connCount = 0L
@@ -709,8 +1093,21 @@ object BlackBoxLogger {
             mergeSumMs = 0L; mergeCount = 0L
             verifySumMs = 0L; verifyCount = 0L
             _liveDataFlow.value = flowState
+            _separatedMetrics.value = separatedState
         }
         synchronized(dedupLock) { recentDedupKeys.clear() }
+        loggingEnabled = true
+        minSeverity = DiagnosticSeverity.DEBUG
+        debugSampleEveryN = 1
+        forceDiskFullSimulationForTests = false
+        totalRecordedCounter.set(0L)
+        warningCounter.set(0L)
+        errorCounter.set(0L)
+        criticalCounter.set(0L)
+        droppedEventsCounter.set(0L)
+        droppedDebugCounter.set(0L)
+        corruptedLinesCounter.set(0L)
+        _events.value = emptyList()
         _interruptions.value = emptyList()
         _baseline.value = null
     }
@@ -997,6 +1394,13 @@ object BlackBoxLogger {
     fun clearAllLogs(context: Context) {
         synchronized(fileLock) {
             _events.value = emptyList()
+            totalRecordedCounter.set(0L)
+            warningCounter.set(0L)
+            errorCounter.set(0L)
+            criticalCounter.set(0L)
+            droppedEventsCounter.set(0L)
+            droppedDebugCounter.set(0L)
+            corruptedLinesCounter.set(0L)
             runCatching {
                 getLogsDirectory(context).listFiles()?.forEach { it.delete() }
             }

@@ -2,6 +2,11 @@ package com.example.torrent
 
 import android.os.Build
 import com.example.diagnostics.AppEventLogger
+import com.example.diagnostics.BlackBoxCategory
+import com.example.diagnostics.BlackBoxLogger
+import com.example.diagnostics.DiagnosticEventNames
+import com.example.diagnostics.DiagnosticOutcome
+import com.example.diagnostics.DiagnosticSeverity
 import com.example.diagnostics.EventCategory
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -71,6 +76,16 @@ class FastResumeStore(
             // Clean up any orphaned partial .tmp left behind by a mid-write process kill
             if (tmp.exists()) {
                 safeDelete(tmp)
+                BlackBoxLogger.logStructured(
+                    eventName = DiagnosticEventNames.FASTRESUME_TEMP_FILE_CLEANED,
+                    severity = DiagnosticSeverity.INFO,
+                    category = BlackBoxCategory.TORRENT_STATE,
+                    component = "FASTRESUME",
+                    operation = "read_existing",
+                    outcome = DiagnosticOutcome.RECOVERED,
+                    torrentIdRaw = normHash,
+                    message = "Cleaned orphaned fastresume temp file"
+                )
             }
             if (f.exists() && f.isFile && f.length() > 0L) {
                 if (bak.exists()) safeDelete(bak)
@@ -80,6 +95,17 @@ class FastResumeStore(
             if (bak.exists() && bak.isFile && bak.length() > 0L) {
                 val renameFn = fallbackRenamer ?: { src, dst -> src.renameTo(dst) }
                 val restored = restoreFromBackup(bak, f, bak.length(), renameFn)
+                BlackBoxLogger.logStructured(
+                    eventName = if (restored) DiagnosticEventNames.FASTRESUME_BACKUP_RESTORED else DiagnosticEventNames.FASTRESUME_LOAD_FAILED,
+                    severity = if (restored) DiagnosticSeverity.WARN else DiagnosticSeverity.ERROR,
+                    category = BlackBoxCategory.TORRENT_STATE,
+                    component = "FASTRESUME",
+                    operation = "bak_restore",
+                    outcome = if (restored) DiagnosticOutcome.RECOVERED else DiagnosticOutcome.FAILURE,
+                    torrentIdRaw = normHash,
+                    message = "Fastresume backup restore restored=$restored bytes=${f.length()}",
+                    meta = mapOf("bytes" to f.length())
+                )
                 logger(
                     !restored,
                     "[FASTRESUME_SYNC] hash=$normHash torrentId=$torrentId recovery=BAK_RESTORE restored=$restored bytes=${f.length()}"
@@ -183,6 +209,18 @@ class FastResumeStore(
                 if (atomicOk) {
                     safeDelete(bak)
                     safeDelete(tmp)
+                    BlackBoxLogger.logStructured(
+                        eventName = DiagnosticEventNames.FASTRESUME_SAVE_COMPLETED,
+                        severity = DiagnosticSeverity.DEBUG,
+                        category = BlackBoxCategory.TORRENT_STATE,
+                        component = "FASTRESUME",
+                        operation = "persist",
+                        outcome = DiagnosticOutcome.SUCCESS,
+                        reasonCode = "atomic_move",
+                        torrentIdRaw = normHash,
+                        message = "Saved fastresume bytes=${bytes.size} method=ATOMIC_MOVE",
+                        meta = mapOf("bytes" to bytes.size, "method" to "ATOMIC_MOVE")
+                    )
                     return@withLock FastResumePersistResult(
                         success = true,
                         method = FastResumePersistMethod.ATOMIC_MOVE,
@@ -286,6 +324,18 @@ class FastResumeStore(
                 safeDelete(tmp)
                 if (previousIntact) safeDelete(bak)
                 val fullReason = failureReasons.joinToString("; ").ifBlank { "unknown swap failure" }
+                BlackBoxLogger.logStructured(
+                    eventName = DiagnosticEventNames.FASTRESUME_SAVE_FAILED,
+                    severity = DiagnosticSeverity.ERROR,
+                    category = BlackBoxCategory.TORRENT_STATE,
+                    component = "FASTRESUME",
+                    operation = "persist",
+                    outcome = DiagnosticOutcome.FAILURE,
+                    reasonCode = "swap_failed",
+                    torrentIdRaw = normHash,
+                    message = "Fastresume persist failed prevPreserved=$previousIntact",
+                    meta = mapOf("bytes" to expectedLen, "prev_preserved" to previousIntact)
+                )
                 logger(
                     true,
                     "[FASTRESUME_SYNC] hash=$normHash torrent=$torrentName result=FAILED bytes=$expectedLen prevLen=$previousLen prevPreserved=$previousIntact reason=$fullReason"
