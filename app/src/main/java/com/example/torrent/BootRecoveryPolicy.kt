@@ -37,8 +37,87 @@ sealed class BootRecoveryDecision {
  */
 object BootRecoveryPolicy {
     const val EXTRA_TAP_TO_RESUME = "com.example.extra.TAP_TO_RESUME"
+    const val DATA_SYNC_TIMEOUT_MARKER = "dataSync"
+    const val DATA_SYNC_TIMEOUT_PAUSE_MESSAGE =
+        "Paused by Android's shared 6-hour background dataSync limit — progress, priorities, trackers & cloud uploads saved. Open the app to reset the allowance and resume."
     private const val RECOVERY_CHANNEL_ID = "galii_recovery_alerts"
     private const val RECOVERY_NOTIF_ID = 6401
+    private const val TIMEOUT_PREFS_NAME = "galii_timeout_marker"
+    private const val KEY_TIMEOUT_PENDING = "timeout_pending"
+    private const val KEY_TIMEOUT_MESSAGE = "timeout_message"
+    private const val KEY_TIMEOUT_TS_MS = "timeout_ts_ms"
+
+    /**
+     * Accurately describes OS background execution limits without overclaiming
+     * guaranteed unlimited background downloads on Android 11–14.
+     */
+    fun describeBackgroundLimits(sdkInt: Int = Build.VERSION.SDK_INT): String {
+        return if (sdkInt >= 35) {
+            "Android ${if (sdkInt >= 36) "16+" else "15"} enforces a shared 6-hour-per-24h background dataSync allowance across all foreground dataSync work. Opening the app resets this allowance. Doze, battery optimizations, and memory limits still apply."
+        } else {
+            "Android 11–14 does not enforce the Android 15 six-hour dataSync timeout, but unlimited background execution is not guaranteed: Doze, battery optimizations, OEM task killers, memory limits, and Android 12+ background start restrictions still apply."
+        }
+    }
+
+    /**
+     * Synchronously persists a tiny timeout recovery flag using `commit()` (~1 ms, no Room,
+     * no network, no DataStore coroutine) so immediate process kill after `onTimeout()` +
+     * `stopSelf()` cannot lose the recovery state.
+     */
+    fun persistTimeoutMarkerSync(
+        context: Context,
+        message: String = DATA_SYNC_TIMEOUT_PAUSE_MESSAGE,
+        timestampMs: Long = System.currentTimeMillis()
+    ) {
+        val appCtx = context.applicationContext ?: return
+        runCatching {
+            appCtx.getSharedPreferences(TIMEOUT_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_TIMEOUT_PENDING, true)
+                .putString(KEY_TIMEOUT_MESSAGE, message)
+                .putLong(KEY_TIMEOUT_TS_MS, timestampMs)
+                .commit()
+        }
+    }
+
+    fun readPendingTimeoutMarkerSync(context: Context): String? {
+        val appCtx = context.applicationContext ?: return null
+        return runCatching {
+            val sp = appCtx.getSharedPreferences(TIMEOUT_PREFS_NAME, Context.MODE_PRIVATE)
+            if (sp.getBoolean(KEY_TIMEOUT_PENDING, false)) {
+                sp.getString(KEY_TIMEOUT_MESSAGE, DATA_SYNC_TIMEOUT_PAUSE_MESSAGE)
+                    ?.takeIf { it.isNotBlank() } ?: DATA_SYNC_TIMEOUT_PAUSE_MESSAGE
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+
+    fun clearTimeoutMarkerSync(context: Context) {
+        val appCtx = context.applicationContext ?: return
+        runCatching {
+            appCtx.getSharedPreferences(TIMEOUT_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .clear()
+                .commit()
+        }
+    }
+
+    /**
+     * Returns true when a stored recovery status indicates a clean pause triggered by
+     * Android 15+ `dataSync` foreground-service timeout (safe to auto-resume once the
+     * user brings the app back into the foreground). Never matches storage-pressure pauses.
+     */
+    fun isDataSyncTimeoutPauseReason(status: String): Boolean {
+        if (status.isBlank()) return false
+        if (status.contains("Safe Headroom", ignoreCase = true) ||
+            status.contains("storage", ignoreCase = true) && status.contains("low", ignoreCase = true)
+        ) {
+            return false
+        }
+        return status.contains(DATA_SYNC_TIMEOUT_MARKER, ignoreCase = true) ||
+            status.contains("6-hour background", ignoreCase = true)
+    }
 
     /**
      * Android 15 (API 35) prohibits starting a `dataSync` foreground service from BOOT_COMPLETED.

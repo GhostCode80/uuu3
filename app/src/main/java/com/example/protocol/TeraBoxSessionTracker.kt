@@ -27,6 +27,8 @@ data class PrecreateSessionInfo(
 object TeraBoxSessionTracker {
     const val DEFAULT_MAX_SESSION_AGE_MS = 10 * 60 * 1000L
     private const val PRECREATE_TS_MARKER = "#precreate_ts="
+    private const val SOURCE_FP_MARKER = "#src_fp="
+    private const val ACK_CHUNKS_MARKER = "#ack="
 
     private val createdAtBySessionKey = ConcurrentHashMap<String, Long>()
     private const val MAX_TRACKED_SESSIONS = 256
@@ -35,24 +37,46 @@ object TeraBoxSessionTracker {
         "$driveId|${remotePath.lowercase()}|$uploadId"
 
     /**
-     * Encodes the immutable `/api/precreate` creation timestamp into the checkpoint's
-     * `workingHost` field as a URL fragment (`#precreate_ts=<epochMs>`).
+     * Encodes immutable `/api/precreate` creation timestamp, optional SAF source identity
+     * fingerprint (`#src_fp=<hex>`), and optional confirmed server-acknowledged chunk indices
+     * (`#ack=<ranges>`) into `UploadCheckpointEntity.workingHost` as URL fragments.
      *
-     * This keeps the original timestamp atomically persisted in the existing Room
-     * `upload_checkpoints` row with zero schema migration, immune to chunk `updatedAtMs`
-     * overwrites and surviving process death / device reboot.
+     * Keeps all recovery metadata atomically persisted in Room with zero schema migration,
+     * immune to chunk `updatedAtMs` overwrites and surviving process death / device reboot.
      */
-    fun encodeWorkingHostWithCreatedAt(rawHost: String, createdAtMs: Long): String {
+    fun encodeWorkingHostMetadata(
+        rawHost: String,
+        createdAtMs: Long,
+        sourceFingerprint: String = "",
+        acknowledgedChunks: Set<Int> = emptySet()
+    ): String {
         val cleanHost = stripSessionMetadata(rawHost)
-        if (cleanHost.isBlank() || createdAtMs <= 0L) return cleanHost
-        return "$cleanHost$PRECREATE_TS_MARKER$createdAtMs"
+        if (cleanHost.isBlank()) return cleanHost
+        val sb = StringBuilder(cleanHost)
+        if (createdAtMs > 0L) {
+            sb.append(PRECREATE_TS_MARKER).append(createdAtMs)
+        }
+        val normFp = sourceFingerprint.trim().lowercase()
+        if (normFp.isNotEmpty()) {
+            sb.append(SOURCE_FP_MARKER).append(normFp)
+        }
+        if (acknowledgedChunks.isNotEmpty()) {
+            sb.append(ACK_CHUNKS_MARKER).append(encodeChunkRanges(acknowledgedChunks))
+        }
+        return sb.toString()
     }
 
     /**
-     * Removes any embedded `#precreate_ts=<epochMs>` fragment before issuing HTTP requests.
+     * Backwards-compatible wrapper that encodes only the `/api/precreate` creation timestamp.
+     */
+    fun encodeWorkingHostWithCreatedAt(rawHost: String, createdAtMs: Long): String =
+        encodeWorkingHostMetadata(rawHost = rawHost, createdAtMs = createdAtMs)
+
+    /**
+     * Removes any embedded `#...` session/source/ack metadata fragments before HTTP requests.
      */
     fun stripSessionMetadata(workingHost: String): String {
-        val idx = workingHost.indexOf(PRECREATE_TS_MARKER)
+        val idx = workingHost.indexOf('#')
         return if (idx >= 0) workingHost.substring(0, idx) else workingHost
     }
 
@@ -61,10 +85,85 @@ object TeraBoxSessionTracker {
      * if this is a legacy checkpoint created before persistent tracking was added.
      */
     fun decodeSessionCreatedAtMs(workingHost: String): Long? {
-        val idx = workingHost.indexOf(PRECREATE_TS_MARKER)
-        if (idx < 0) return null
-        val raw = workingHost.substring(idx + PRECREATE_TS_MARKER.length).substringBefore('#').trim()
+        val raw = extractFragmentValue(workingHost, PRECREATE_TS_MARKER) ?: return null
         return raw.toLongOrNull()?.takeIf { it > 0L }
+    }
+
+    /**
+     * Decodes the persisted source document identity fingerprint (`#src_fp=`), or empty string
+     * if missing or malformed (must be 8–64 lowercase hex characters).
+     */
+    fun decodeSourceFingerprint(workingHost: String): String {
+        val raw = extractFragmentValue(workingHost, SOURCE_FP_MARKER)?.lowercase() ?: return ""
+        return if (HEX_FP_REGEX.matches(raw)) raw else ""
+    }
+
+    /**
+     * Decodes persisted server-acknowledged chunk indices (`#ack=0-3,5`).
+     * Rejects malformed, negative, reversed, or oversized ranges safely (returns empty set).
+     */
+    fun decodeAcknowledgedChunks(workingHost: String): Set<Int> {
+        val raw = extractFragmentValue(workingHost, ACK_CHUNKS_MARKER).orEmpty()
+        return decodeChunkRanges(raw)
+    }
+
+    private val HEX_FP_REGEX = Regex("^[0-9a-f]{8,64}$")
+
+    private fun extractFragmentValue(workingHost: String, marker: String): String? {
+        val idx = workingHost.indexOf(marker)
+        if (idx < 0) return null
+        return workingHost.substring(idx + marker.length).substringBefore('#').trim().takeIf { it.isNotEmpty() }
+    }
+
+    internal fun encodeChunkRanges(indices: Set<Int>): String {
+        val sorted = indices
+            .filter { it in 0 until UploadCheckpointSidecarStore.LEGACY_V1_MAX_CHUNKS }
+            .sorted()
+        if (sorted.isEmpty()) return ""
+        val parts = mutableListOf<String>()
+        var rangeStart = sorted[0]
+        var rangeEnd = sorted[0]
+        for (i in 1 until sorted.size) {
+            val v = sorted[i]
+            if (v == rangeEnd + 1) {
+                rangeEnd = v
+            } else {
+                parts.add(if (rangeStart == rangeEnd) "$rangeStart" else "$rangeStart-$rangeEnd")
+                rangeStart = v
+                rangeEnd = v
+            }
+        }
+        parts.add(if (rangeStart == rangeEnd) "$rangeStart" else "$rangeStart-$rangeEnd")
+        return parts.joinToString(",")
+    }
+
+    internal fun decodeChunkRanges(raw: String): Set<Int> {
+        if (raw.isBlank() || raw.length > 16_384) return emptySet()
+        val result = linkedSetOf<Int>()
+        for (part in raw.split(',')) {
+            val trimmed = part.trim()
+            if (trimmed.isEmpty()) return emptySet() // malformed trailing/double comma
+            val dash = trimmed.indexOf('-')
+            if (dash > 0) {
+                val startStr = trimmed.substring(0, dash)
+                val endStr = trimmed.substring(dash + 1)
+                val start = startStr.toIntOrNull() ?: return emptySet()
+                val end = endStr.toIntOrNull() ?: return emptySet()
+                if (start < 0 || end < start || end >= UploadCheckpointSidecarStore.LEGACY_V1_MAX_CHUNKS) {
+                    return emptySet()
+                }
+                for (idx in start..end) {
+                    result.add(idx)
+                    if (result.size > UploadCheckpointSidecarStore.LEGACY_V1_MAX_CHUNKS) return emptySet()
+                }
+            } else {
+                val idx = trimmed.toIntOrNull() ?: return emptySet()
+                if (idx !in 0 until UploadCheckpointSidecarStore.LEGACY_V1_MAX_CHUNKS) return emptySet()
+                result.add(idx)
+                if (result.size > UploadCheckpointSidecarStore.LEGACY_V1_MAX_CHUNKS) return emptySet()
+            }
+        }
+        return result
     }
 
     /**

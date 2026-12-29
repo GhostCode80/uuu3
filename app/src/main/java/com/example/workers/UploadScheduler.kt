@@ -200,12 +200,15 @@ object UploadScheduler {
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
         if (activeSlotMap.containsKey(fileRowId)) return true
+        // Expire stale waiters (e.g. WorkManager delayed/cancelled jobs) so they can never starve the queue
+        val staleCutoff = nowMs - MAX_WAITER_AGE_MS
+        queuedSinceByFile.entries.removeAll { it.value < staleCutoff }
         val cap = (maxSlotsOverride ?: computeEffectiveConcurrencyLocked(nowMs)).coerceIn(MIN_CONCURRENCY, MAX_CONCURRENCY)
         if (activeSlotMap.size >= cap) {
             queuedSinceByFile.putIfAbsent(fileRowId, nowMs)
             return false
         }
-        // Queue fairness: if another file has waited > 60s and we have only 1 free slot left,
+        // Queue fairness: if another active waiter has waited > 60s and we have only 1 free slot left,
         // prioritize the oldest waiting file unless this caller IS the oldest waiter.
         val oldestWaiter = queuedSinceByFile.entries.minByOrNull { it.value }
         if (oldestWaiter != null && oldestWaiter.key != fileRowId &&
@@ -240,6 +243,13 @@ object UploadScheduler {
             publishStateLocked()
         }
     }
+
+    @Synchronized
+    fun removeWaiter(fileRowId: String) {
+        queuedSinceByFile.remove(fileRowId)
+    }
+
+    const val MAX_WAITER_AGE_MS: Long = 5L * 60L * 1000L
 
     @Synchronized
     fun activeCount(): Int = activeSlotMap.size

@@ -596,6 +596,12 @@ object ProfileBackupManager {
                 addBytes("upload_ledger/ledger.json", ledgerArr.toString(2).toByteArray(Charsets.UTF_8))
                 categoriesIncluded.add(BackupCategory.UPLOAD_LEDGER.name)
 
+                // 5b. Versioned upload checkpoint sidecar metadata + binary SHA-256 segments (sanitized)
+                val sidecarStore = com.example.protocol.UploadCheckpointSidecarStore.defaultStore(context)
+                for (entry in sidecarStore.exportAllSanitizedForBackup()) {
+                    addBytes("upload_checkpoint_meta/${entry.relativeName}", entry.bytes)
+                }
+
                 // 6. Download history (torrent files) & Upload history (transfers) & File mappings
                 val filesArr = JSONArray()
                 val mappingsArr = JSONArray()
@@ -1161,6 +1167,13 @@ object ProfileBackupManager {
                 }
             }
 
+            // 8b. Restore sanitized, integrity-verified upload checkpoint sidecar manifests & binary segments (v1 & v2)
+            val stagedSidecars = File(stageDir, "upload_checkpoint_meta")
+            if (stagedSidecars.exists()) {
+                val liveSidecarStore = com.example.protocol.UploadCheckpointSidecarStore.defaultStore(context)
+                liveSidecarStore.restoreFromBackupDir(stagedSidecars)
+            }
+
             // 9. Restore app preferences
             if (BackupCategory.APP_SETTINGS in selection.categories) {
                 val prefFile = File(stageDir, "app_settings/preferences.json")
@@ -1292,6 +1305,8 @@ object ProfileBackupManager {
         put("maxConcurrentUploads", p.maxConcurrentUploads)
         put("uploadBandwidthLimitKbps", p.uploadBandwidthLimitKbps)
         put("autoReplaceIncompleteUploads", p.autoReplaceIncompleteUploads)
+        put("autoVerifyIdenticalRemoteFiles", p.autoVerifyIdenticalRemoteFiles)
+        put("safStagingBudgetMb", p.safStagingBudgetMb)
         put("themeMode", p.themeMode)
         put("animationsEnabled", p.animationsEnabled)
         put("notifDownloadsEnabled", p.notifDownloadsEnabled)
@@ -1340,6 +1355,8 @@ object ProfileBackupManager {
         if (j.has("maxConcurrentUploads")) repo.setMaxConcurrentUploads(j.optInt("maxConcurrentUploads", 2))
         if (j.has("uploadBandwidthLimitKbps")) repo.setUploadBandwidthLimitKbps(j.optInt("uploadBandwidthLimitKbps", 0))
         if (j.has("autoReplaceIncompleteUploads")) repo.setAutoReplaceIncompleteUploads(j.optBoolean("autoReplaceIncompleteUploads", true))
+        if (j.has("autoVerifyIdenticalRemoteFiles")) repo.setAutoVerifyIdenticalRemoteFiles(j.optBoolean("autoVerifyIdenticalRemoteFiles", true))
+        if (j.has("safStagingBudgetMb")) repo.setSafStagingBudgetMb(j.optInt("safStagingBudgetMb", 1024))
         if (j.has("themeMode")) repo.setThemeMode(j.optString("themeMode", "DARK"))
         if (j.has("animationsEnabled")) repo.setAnimationsEnabled(j.optBoolean("animationsEnabled", true))
         if (j.has("notifDownloadsEnabled")) {
@@ -1644,7 +1661,7 @@ object ProfileBackupManager {
         put("fileRowId", cp.fileRowId)
         put("driveId", cp.driveId)
         put("remotePath", cp.remotePath)
-        put("workingHost", cp.workingHost)
+        put("workingHost", com.example.protocol.TeraBoxSessionTracker.stripSessionMetadata(cp.workingHost))
         // Clear temporary upload session ID so restored backup cannot reuse an expired/stale session
         put("uploadId", "")
         put("blockListJson", "[]")
@@ -1666,7 +1683,7 @@ object ProfileBackupManager {
                     fileRowId = rowId,
                     driveId = j.optString("driveId", ""),
                     remotePath = j.optString("remotePath", ""),
-                    workingHost = j.optString("workingHost", ""),
+                    workingHost = com.example.protocol.TeraBoxSessionTracker.stripSessionMetadata(j.optString("workingHost", "")),
                     uploadId = "",
                     blockListJson = "[]",
                     totalSizeBytes = j.optLong("totalSizeBytes", 0L),

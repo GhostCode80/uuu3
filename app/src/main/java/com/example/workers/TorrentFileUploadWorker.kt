@@ -20,8 +20,14 @@ import com.example.data.TransferStatus
 import com.example.diagnostics.AppEventLogger
 import com.example.diagnostics.BlackBoxLogger
 import com.example.diagnostics.EventCategory
+import com.example.protocol.ConflictResolutionResult
 import com.example.protocol.DriveClientFactory
+import com.example.protocol.IdenticalResolveTrigger
+import com.example.protocol.IdenticalSourceType
+import com.example.protocol.RemoteConflictOperations
 import com.example.protocol.RemotePathConflictException
+import com.example.protocol.RemoteVerificationState
+import com.example.protocol.SandboxCleanupOutcome
 import com.example.protocol.TeraBoxCloudProvider
 import com.example.protocol.guessMimeType
 import com.example.torrent.CompletionNotifier
@@ -40,6 +46,36 @@ import java.util.concurrent.TimeUnit
  * workers can never upload or delete the same file concurrently.
  */
 class UploadLockLostException(message: String) : Exception(message)
+
+/**
+ * Thrown cooperatively between verified chunks when a worker approaches WorkManager's
+ * normal execution window limit (or `isStopped` flips true). Triggers a clean
+ * `Result.retry()` without incrementing failure strikes, losing progress, or consuming
+ * Android 15+ `dataSync` foreground-service quota.
+ */
+class WorkerWindowYieldException(message: String) : Exception(message)
+
+/**
+ * Pure, unit-testable per-run execution budget so large multi-chunk uploads yield
+ * cleanly before WorkManager's 10-minute normal execution ceiling and give queued
+ * sibling uploads fair scheduling turns.
+ */
+class ChunkYieldBudget(
+    private val maxRunMs: Long = DEFAULT_MAX_WORKER_RUN_MS,
+    private val startedAtMs: Long = System.currentTimeMillis()
+) {
+    fun shouldYieldBeforeNextChunk(
+        chunksCompletedThisRun: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (chunksCompletedThisRun <= 0) return false
+        return (nowMs - startedAtMs) >= maxRunMs
+    }
+
+    companion object {
+        const val DEFAULT_MAX_WORKER_RUN_MS: Long = 8L * 60L * 1000L // 8 min inside 10 min WM window
+    }
+}
 
 class TorrentFileUploadWorker(
     appContext: Context,
@@ -170,6 +206,8 @@ class TorrentFileUploadWorker(
 
         val expectedBytes = localFile.length()
         val prefs = app.preferencesRepository.preferences.first()
+        val chunkBudget = ChunkYieldBudget(startedAtMs = nowMs)
+        var chunksCompletedThisRun = 0
         var lastProgressWriteMs = 0L
         var lastLockRenewMs = nowMs
         var lastSpeedBytes = 0L
@@ -277,9 +315,17 @@ class TorrentFileUploadWorker(
                         }
                     },
                     beforeChunk = {
+                        if (isStopped) {
+                            throw WorkerWindowYieldException("WorkManager stopped worker (${describeStopReason(this@TorrentFileUploadWorker)})")
+                        }
+                        if (chunkBudget.shouldYieldBeforeNextChunk(chunksCompletedThisRun)) {
+                            throw WorkerWindowYieldException("Bounded execution window reached after $chunksCompletedThisRun chunk(s) — yielding for fair queue rotation")
+                        }
+                        chunksCompletedThisRun++
                         verifyOrRenewLockOrThrow()
                     },
                     autoReplaceIncomplete = prefs.autoReplaceIncompleteUploads,
+                    autoVerifyIdentical = prefs.autoVerifyIdenticalRemoteFiles,
                     onProgress = onProgress
                 )
             } else {
@@ -329,67 +375,53 @@ class TorrentFileUploadWorker(
                 db.transferDao().pruneCompletedHistory(CompletionNotifier.MAX_COMPLETED_HISTORY)
             }
 
-            // 3. Check shared-piece safety across ALL overlapping pieces — include physically
-            // incomplete sibling files even if their DB stage was prematurely marked complete.
-            val allFiles = db.torrentFileDao().getForTorrentSync(torrentId)
-            val unfinishedIndices = allFiles
-                .filter { f ->
-                    if (f.fileIndex == fileIndex || f.cloudUploaded || f.isUploadVerifiedOrLater ||
-                        f.quarantined || f.isEffectivePadding || f.priorityEnum == TorrentFilePriority.SKIP
-                    ) {
-                        false
-                    } else if (!f.stageEnum.isDownloadDoneOrLater) {
-                        true
-                    } else {
-                        val siblingFile = if (torrent.saveDir.isNotBlank()) {
-                            File(torrent.saveDir, f.relativePath.ifBlank { f.fileName })
-                        } else null
-                        val siblingExists = siblingFile != null && siblingFile.exists() && siblingFile.isFile
-                        val siblingLen = if (siblingExists) siblingFile!!.length() else -1L
-                        !com.example.torrent.TorrentCompletionGuard.isFilePhysicallyComplete(siblingLen, f.sizeBytes, siblingExists)
-                    }
-                }
-                .map { it.fileIndex }
-                .toSet()
-
-            val canDelete = prefs.autoUploadDeleteAfter &&
-                TorrentCloudService.canSafelyDeleteLocalFile(infoHash, fileIndex, unfinishedIndices)
-
-            var confirmedGone = false
-            if (canDelete) {
-                TorrentCloudService.prepareHandleForLocalDelete(infoHash, fileIndex)
-                val deleted = runCatching { localFile.delete() }.getOrDefault(false)
-                confirmedGone = deleted || !localFile.exists()
-                if (confirmedGone) {
-                    if (torrent.saveDir.isNotBlank()) {
-                        TorrentCloudService.pruneEmptySubfoldersStatic(localFile, File(torrent.saveDir))
-                    }
-                    // 4. Persist COMPLETED ONLY after confirming local file is physically gone
-                    db.torrentFileDao().markUploadedAndDeleted(
-                        id = fileRowId,
-                        deleted = true,
-                        stage = FileLifecycleStage.COMPLETED.name,
-                        remotePath = remotePath
-                    )
-                    BlackBoxLogger.logFileOp("DELETE_VERIFIED_LOCAL", localFile.absolutePath, "cloud=$remotePath", operationId = opId)
-                    BlackBoxLogger.recordDataFlow(
-                        stage = com.example.diagnostics.DataFlowStage.LOCAL_CLEANUP,
-                        subsystem = "STORAGE",
-                        operationId = opId,
-                        detail = "deleted verified local copy ${dbFile.fileName}",
-                        jobId = jobId,
-                        fileId = fileRowId
-                    )
-                }
-            } else if (prefs.autoUploadDeleteAfter) {
-                BlackBoxLogger.logFileOp("DEFER_DELETE_SHARED_PIECE", localFile.absolutePath, "retained in LOCAL_DELETE_PENDING", operationId = opId)
-            }
+            // 3. Reuse canonical safe sandbox cleanup (shared-piece check + prepareHandleForLocalDelete + pruneEmptySubfoldersStatic)
+            val cleanupOutcome = performSafeSandboxDelete(
+                db = db,
+                torrent = torrent,
+                fileRowId = fileRowId,
+                fileIndex = fileIndex,
+                fileName = dbFile.fileName,
+                infoHash = infoHash,
+                localFile = localFile,
+                remotePath = remotePath,
+                autoDeleteEnabled = prefs.autoUploadDeleteAfter,
+                opId = opId,
+                jobId = jobId
+            )
+            val confirmedGone = cleanupOutcome is SandboxCleanupOutcome.Deleted
 
             CompletionNotifier.notifyCompleted(applicationContext, "Uploaded to ${drive.name}", dbFile.fileName)
             TorrentCloudService.onWorkerUploadVerified(torrentId, infoHash, fileIndex, confirmedGone)
             TorrentCloudService.sendAction(applicationContext, TorrentCloudService.ACTION_WORKER_VERIFIED, torrentId)
             return Result.success()
+        } catch (e: WorkerWindowYieldException) {
+            // Cooperative yield between durably checkpointed chunks: do NOT add failure strike,
+            // keep stage DOWNLOAD_COMPLETE and checkpoint intact, and release slot for fair rotation.
+            val cp = runCatching { db.uploadCheckpointDao().getById(fileRowId) }.getOrNull()
+            runCatching {
+                db.transferDao().updateProgressWithFence(
+                    id = transferId,
+                    owner = lockOwner,
+                    fencingToken = fencingToken,
+                    status = TransferStatus.QUEUED.name,
+                    transferred = cp?.uploadedBytes ?: dbFile.uploadedBytes,
+                    total = expectedBytes,
+                    speed = 0L,
+                    error = ""
+                )
+            }
+            AppEventLogger.info(
+                EventCategory.CLOUD,
+                "Yielded ${dbFile.fileName} at chunk ${cp?.nextPartSeq ?: 0} (${e.message}) — resuming cleanly"
+            )
+            return Result.retry()
         } catch (e: CancellationException) {
+            val stopLabel = describeStopReason(this)
+            AppEventLogger.warn(
+                EventCategory.CLOUD,
+                "Upload worker cancelled for ${dbFile.fileName} ($stopLabel) — durable checkpoint retained"
+            )
             throw e
         } catch (e: UploadLockLostException) {
             // Another worker took over this transfer — abort without modifying state or checkpoint
@@ -397,6 +429,83 @@ class TorrentFileUploadWorker(
             AppEventLogger.warn(EventCategory.CLOUD, "Aborted stale upload worker for ${dbFile.fileName}: lock transferred to another worker")
             return Result.success()
         } catch (e: RemotePathConflictException) {
+            // Re-read live preference so toggling Settings takes effect without restart
+            val livePrefs = app.preferencesRepository.preferences.first()
+            val isAuthoritativeIdentical =
+                e.verificationState == RemoteVerificationState.VERIFIED_IDENTICAL &&
+                    e.conflictInfo.isAuthoritativelyVerifiedIdentical
+
+            if (livePrefs.autoVerifyIdenticalRemoteFiles && isAuthoritativeIdentical) {
+                val trigger = if (e.detectionPoint == "pre_upload") {
+                    IdenticalResolveTrigger.AUTO_PRE_UPLOAD
+                } else {
+                    IdenticalResolveTrigger.AUTO_COMMIT_CONFLICT
+                }
+                val conflictOps = runCatching { DriveClientFactory.create(app, drive) as? RemoteConflictOperations }
+                    .getOrNull()
+                if (conflictOps != null) {
+                    val coordinator = RemoteConflictCoordinator(
+                        db = db,
+                        operationsFactory = { conflictOps },
+                        isAutoReplaceIncompleteEnabled = { livePrefs.autoReplaceIncompleteUploads },
+                        isWifiOnlyEnabled = { livePrefs.wifiOnlyRemote },
+                        enqueueUpload = { req ->
+                            enqueueUnique(
+                                context = app,
+                                infoHash = req.infoHash,
+                                fileIndex = req.fileIndex,
+                                torrentId = req.torrentId,
+                                transferId = req.transferId,
+                                driveId = req.driveId,
+                                remotePath = req.remotePath,
+                                localPath = req.localPath,
+                                requiresWifi = req.requiresWifi
+                            )
+                        },
+                        onTaskVerifiedExternally = { tId, hash, idx ->
+                            TorrentCloudService.onWorkerUploadVerified(tId, hash, idx, deleted = false)
+                            TorrentCloudService.sendAction(app, TorrentCloudService.ACTION_WORKER_VERIFIED, tId)
+                        },
+                        isAutoVerifyIdenticalEnabled = { livePrefs.autoVerifyIdenticalRemoteFiles },
+                        cleanupSandboxFile = { t, f, lf, rPath, _ ->
+                            performSafeSandboxDelete(
+                                db = db,
+                                torrent = t,
+                                fileRowId = f.id,
+                                fileIndex = f.fileIndex,
+                                fileName = f.fileName,
+                                infoHash = t.infoHash.lowercase(),
+                                localFile = lf,
+                                remotePath = rPath,
+                                autoDeleteEnabled = livePrefs.autoUploadDeleteAfter,
+                                opId = opId,
+                                jobId = jobId
+                            )
+                        },
+                        onQueueAdvance = { _, _ ->
+                            UploadScheduler.release(fileRowId)
+                            TorrentCloudService.sendAction(app, TorrentCloudService.ACTION_WORKER_VERIFIED, torrentId)
+                        }
+                    )
+                    val resolved = coordinator.resolveIdenticalRemote(
+                        transferId = transferId,
+                        source = IdenticalSourceType.TORRENT_SANDBOX,
+                        trigger = trigger,
+                        preVerifiedInfo = e.conflictInfo,
+                        alreadyHeldLockOwner = lockOwner,
+                        alreadyHeldFencingToken = fencingToken
+                    )
+                    if (resolved is ConflictResolutionResult.SkippedAndVerified) {
+                        CompletionNotifier.notifyCompleted(
+                            applicationContext,
+                            "Verified identical on ${drive.name}",
+                            dbFile.fileName
+                        )
+                        return Result.success()
+                    }
+                }
+            }
+
             // NEVER overwrite or rename — record REMOTE_CONFLICT and retain local file
             db.withTransaction {
                 db.torrentFileDao().updateRemoteStatus(
@@ -466,6 +575,30 @@ class TorrentFileUploadWorker(
     }
 
     companion object {
+        fun describeStopReason(worker: androidx.work.ListenableWorker): String {
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) {
+                return "stopped_pre_api31"
+            }
+            return when (val code = worker.stopReason) {
+                androidx.work.WorkInfo.STOP_REASON_NOT_STOPPED -> "not_stopped"
+                androidx.work.WorkInfo.STOP_REASON_CANCELLED_BY_APP -> "cancelled_by_app"
+                androidx.work.WorkInfo.STOP_REASON_PREEMPT -> "preempted"
+                androidx.work.WorkInfo.STOP_REASON_TIMEOUT -> "workmanager_timeout"
+                androidx.work.WorkInfo.STOP_REASON_DEVICE_STATE -> "device_state"
+                androidx.work.WorkInfo.STOP_REASON_CONSTRAINT_BATTERY_NOT_LOW -> "battery_low"
+                androidx.work.WorkInfo.STOP_REASON_CONSTRAINT_CHARGING -> "charging_constraint"
+                androidx.work.WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY -> "connectivity_lost"
+                androidx.work.WorkInfo.STOP_REASON_CONSTRAINT_DEVICE_IDLE -> "device_idle"
+                androidx.work.WorkInfo.STOP_REASON_CONSTRAINT_STORAGE_NOT_LOW -> "storage_low"
+                androidx.work.WorkInfo.STOP_REASON_QUOTA -> "workmanager_quota"
+                androidx.work.WorkInfo.STOP_REASON_BACKGROUND_RESTRICTION -> "background_restriction"
+                androidx.work.WorkInfo.STOP_REASON_APP_STANDBY -> "app_standby"
+                androidx.work.WorkInfo.STOP_REASON_USER -> "stopped_by_user"
+                androidx.work.WorkInfo.STOP_REASON_SYSTEM_PROCESSING -> "system_processing"
+                androidx.work.WorkInfo.STOP_REASON_ESTIMATED_APP_LAUNCH_TIME_CHANGED -> "launch_time_changed"
+                else -> "stop_reason_$code"
+            }
+        }
         const val KEY_TORRENT_ID = "torrent_id"
         const val KEY_INFO_HASH = "info_hash"
         const val KEY_FILE_INDEX = "file_index"
@@ -478,6 +611,99 @@ class TorrentFileUploadWorker(
         private const val MAX_UPLOAD_STRIKES = 3
         private const val LEASE_DURATION_MS = 5L * 60L * 1000L
         private const val LOCK_RENEW_INTERVAL_MS = 30_000L
+
+        /**
+         * Canonical SAFE_DELETE / SANDBOX_PRESSURE cleanup helper shared by normal upload
+         * completion and canonical IDENTICAL_REMOTE resolution.
+         * Never deletes if sibling files sharing overlapping pieces are incomplete.
+         * Releases sandbox storage accounting only after confirmed physical deletion.
+         */
+        suspend fun performSafeSandboxDelete(
+            db: com.example.data.AirMountDatabase,
+            torrent: com.example.data.TorrentEntity,
+            fileRowId: String,
+            fileIndex: Int,
+            fileName: String,
+            infoHash: String,
+            localFile: File,
+            remotePath: String,
+            autoDeleteEnabled: Boolean,
+            opId: String,
+            jobId: String
+        ): SandboxCleanupOutcome {
+            if (!autoDeleteEnabled) {
+                return SandboxCleanupOutcome.Deferred
+            }
+            if (!localFile.exists()) {
+                db.torrentFileDao().markUploadedAndDeleted(
+                    id = fileRowId,
+                    deleted = true,
+                    stage = FileLifecycleStage.COMPLETED.name,
+                    remotePath = remotePath
+                )
+                return SandboxCleanupOutcome.Deleted(0L)
+            }
+            val sizeBeforeDelete = localFile.length().coerceAtLeast(0L)
+            val allFiles = db.torrentFileDao().getForTorrentSync(torrent.id)
+            val unfinishedIndices = allFiles
+                .filter { f ->
+                    if (f.fileIndex == fileIndex || f.cloudUploaded || f.isUploadVerifiedOrLater ||
+                        f.quarantined || f.isEffectivePadding || f.priorityEnum == TorrentFilePriority.SKIP
+                    ) {
+                        false
+                    } else if (!f.stageEnum.isDownloadDoneOrLater) {
+                        true
+                    } else {
+                        val siblingFile = if (torrent.saveDir.isNotBlank()) {
+                            File(torrent.saveDir, f.relativePath.ifBlank { f.fileName })
+                        } else null
+                        val siblingExists = siblingFile != null && siblingFile.exists() && siblingFile.isFile
+                        val siblingLen = if (siblingExists) siblingFile!!.length() else -1L
+                        !com.example.torrent.TorrentCompletionGuard.isFilePhysicallyComplete(siblingLen, f.sizeBytes, siblingExists)
+                    }
+                }
+                .map { it.fileIndex }
+                .toSet()
+
+            val canDelete = TorrentCloudService.canSafelyDeleteLocalFile(infoHash, fileIndex, unfinishedIndices)
+            if (!canDelete) {
+                BlackBoxLogger.logFileOp(
+                    "DEFER_DELETE_SHARED_PIECE",
+                    localFile.absolutePath,
+                    "retained in LOCAL_DELETE_PENDING",
+                    operationId = opId
+                )
+                return SandboxCleanupOutcome.Deferred
+            }
+
+            TorrentCloudService.prepareHandleForLocalDelete(infoHash, fileIndex)
+            val deleted = runCatching { localFile.delete() }.getOrDefault(false)
+            val confirmedGone = deleted || !localFile.exists()
+            if (!confirmedGone) {
+                return SandboxCleanupOutcome.Failed("Local file delete returned false for $fileName")
+            }
+
+            if (torrent.saveDir.isNotBlank()) {
+                TorrentCloudService.pruneEmptySubfoldersStatic(localFile, File(torrent.saveDir))
+            }
+            // Persist COMPLETED ONLY after confirming local file is physically gone
+            db.torrentFileDao().markUploadedAndDeleted(
+                id = fileRowId,
+                deleted = true,
+                stage = FileLifecycleStage.COMPLETED.name,
+                remotePath = remotePath
+            )
+            BlackBoxLogger.logFileOp("DELETE_VERIFIED_LOCAL", localFile.absolutePath, "cloud=$remotePath", operationId = opId)
+            BlackBoxLogger.recordDataFlow(
+                stage = com.example.diagnostics.DataFlowStage.LOCAL_CLEANUP,
+                subsystem = "STORAGE",
+                operationId = opId,
+                detail = "deleted verified local copy $fileName",
+                jobId = jobId,
+                fileId = fileRowId
+            )
+            return SandboxCleanupOutcome.Deleted(sizeBeforeDelete)
+        }
 
         fun uniqueWorkName(infoHash: String, fileIndex: Int): String =
             "upload_${infoHash.lowercase()}_$fileIndex"

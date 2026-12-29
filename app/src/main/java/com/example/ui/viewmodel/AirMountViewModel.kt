@@ -229,10 +229,49 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
         onTaskVerifiedExternally = { torrentId, infoHash, fileIndex ->
             TorrentCloudService.onWorkerUploadVerified(torrentId, infoHash, fileIndex, deleted = false)
             TorrentCloudService.sendAction(app, TorrentCloudService.ACTION_WORKER_VERIFIED, torrentId)
+        },
+        isAutoVerifyIdenticalEnabled = {
+            prefsRepo.preferences.first().autoVerifyIdenticalRemoteFiles
+        },
+        cleanupSandboxFile = { torrent, file, localFile, remotePath, triggerTag ->
+            val liveAutoDelete = prefsRepo.preferences.first().autoUploadDeleteAfter
+            TorrentFileUploadWorker.performSafeSandboxDelete(
+                db = db,
+                torrent = torrent,
+                fileRowId = file.id,
+                fileIndex = file.fileIndex,
+                fileName = file.fileName,
+                infoHash = torrent.infoHash.lowercase(),
+                localFile = localFile,
+                remotePath = remotePath,
+                autoDeleteEnabled = liveAutoDelete,
+                opId = "verify_${triggerTag}_${file.fileIndex}",
+                jobId = "conflict_${file.fileIndex}"
+            )
+        },
+        onQueueAdvance = { transferId, _ ->
+            if (transferId.startsWith("tor_tx_")) {
+                val rest = transferId.removePrefix("tor_tx_")
+                val sep = rest.lastIndexOf('_')
+                if (sep > 0 && sep < rest.lastIndex) {
+                    val infoHash = rest.substring(0, sep).lowercase()
+                    val idx = rest.substring(sep + 1).toIntOrNull()
+                    if (idx != null) {
+                        viewModelScope.launch {
+                            val torrent = runCatching { db.torrentDao().getByHash(infoHash) }.getOrNull()
+                            if (torrent != null) {
+                                UploadScheduler.release("${torrent.id}::$idx")
+                                TorrentCloudService.sendAction(app, TorrentCloudService.ACTION_WORKER_VERIFIED, torrent.id)
+                            }
+                        }
+                    }
+                }
+            }
         }
     )
 
     val conflictUiStates: StateFlow<Map<String, ConflictTaskUiState>> = conflictCoordinator.uiStates
+    val isBulkVerifyingIdentical: StateFlow<Boolean> = conflictCoordinator.isBulkVerifying
 
     val activeTransferRows: StateFlow<List<TorrentFileEntity>> = db.torrentFileDao().observeActiveTransferRows()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -501,6 +540,27 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
     fun setUiStarted(started: Boolean) {
         _isUiStarted.value = started
         TorrentCloudService.isUiInForeground = started
+        if (started) {
+            com.example.torrent.DataSyncQuotaTracker.onAppEnteredForeground()
+            viewModelScope.launch {
+                val syncTimeoutMsg = com.example.torrent.BootRecoveryPolicy.readPendingTimeoutMarkerSync(app)
+                val prefs = runCatching { prefsRepo.preferences.first() }.getOrNull() ?: return@launch
+                if (syncTimeoutMsg != null) {
+                    runCatching {
+                        prefsRepo.setBootRecoveryState(syncTimeoutMsg, needsUserTap = true)
+                    }
+                }
+                val effectiveStatus = syncTimeoutMsg ?: prefs.bootRecoveryStatus
+                val needsTap = syncTimeoutMsg != null || prefs.bootRecoveryNeedsUserTap
+                if (prefs.autoResumeAfterReboot &&
+                    needsTap &&
+                    !TorrentCloudService.isServiceRunning &&
+                    com.example.torrent.BootRecoveryPolicy.isDataSyncTimeoutPauseReason(effectiveStatus)
+                ) {
+                    resumeAfterUserTap()
+                }
+            }
+        }
     }
 
     fun updateMaxConcurrentUploads(count: Int) {
@@ -1029,6 +1089,31 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             val res = conflictCoordinator.skipAndVerifyExisting(t.id)
             emitConflictResultMessage(res)
+        }
+    }
+
+    fun bulkVerifyIdenticalTransfers() {
+        if (isBulkVerifyingIdentical.value) return
+        val uiMap = conflictUiStates.value
+        val eligibleIds = transfers.value
+            .filter { t ->
+                com.example.protocol.RemoteConflictInfo.isEligibleForBulkIdenticalVerify(
+                    status = t.statusEnum,
+                    errorMessage = t.errorMessage,
+                    targetPath = t.targetPath,
+                    totalBytes = t.totalBytes,
+                    uiConflict = uiMap[t.id]?.conflict
+                )
+            }
+            .map { it.id }
+            .distinct()
+        if (eligibleIds.isEmpty()) {
+            emitMessage("No authoritatively verified identical files ready for bulk verification")
+            return
+        }
+        viewModelScope.launch {
+            val summary = conflictCoordinator.bulkVerifyIdentical(eligibleIds)
+            emitMessage(summary.toUserSummary())
         }
     }
 
@@ -1802,6 +1887,19 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
             else "Auto-replace incomplete remote uploads OFF — always ask first"
         )
     }
+    fun updateAutoVerifyIdenticalRemoteFiles(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setAutoVerifyIdenticalRemoteFiles(enabled)
+        emitMessage(
+            if (enabled) "Auto-verify identical remote files ON"
+            else "Auto-verify identical remote files OFF — ask before skipping"
+        )
+    }
+    fun updateSafStagingBudgetMb(mb: Int) = viewModelScope.launch {
+        val clamped = mb.coerceIn(1024, 16384)
+        prefsRepo.setSafStagingBudgetMb(clamped)
+        com.example.protocol.NonSeekableSafStager.sharedFor(app, clamped.toLong() * 1024L * 1024L)
+        emitMessage("SAF staging budget set to ${clamped / 1024} GB")
+    }
     fun updateLastTorrentAddMode(mode: String) = viewModelScope.launch { prefsRepo.setLastTorrentAddMode(mode) }
     fun clearSandboxTemp() {
         TorrentCloudService.sendAction(app, TorrentCloudService.ACTION_CLEAR_SANDBOX_TEMP)
@@ -1832,6 +1930,7 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
     }
     fun resumeAfterUserTap() = viewModelScope.launch {
         com.example.torrent.BootRecoveryPolicy.clearTapToResumeNotification(app)
+        com.example.torrent.BootRecoveryPolicy.clearTimeoutMarkerSync(app)
         val started = TorrentCloudService.startForRecovery(app)
         if (started) {
             prefsRepo.setBootRecoveryState("Resuming active transfers…", needsUserTap = false)

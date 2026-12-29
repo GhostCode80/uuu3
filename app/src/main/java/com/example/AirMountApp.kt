@@ -39,13 +39,14 @@ class AirMountApp : Application() {
     @Volatile
     var uiCacheTrimCallback: (() -> Unit)? = null
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
         AppEventLogger.init(this)
         BlackBoxLogger.init(this)
         DownloadSpeedLogger.init(this)
+        com.example.torrent.DataSyncQuotaTracker.init(this)
         SystemTelemetryMonitor.start(this)
         com.example.protocol.TeraBoxCloudProvider.tempCacheDir = cacheDir
         ServiceWatchdogWorker.schedule(this)

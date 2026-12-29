@@ -108,14 +108,26 @@ class BackupWorker(
         // TorrentCloudService, AutoUploadWorker, and BackupWorker. Profile backups are short
         // and fit within WorkManager's standard 10-minute window, so promote to foreground
         // only when permitted and not contending with an active torrent `dataSync` FGS.
-        val shouldTryForeground = Build.VERSION.SDK_INT < 35 && !com.example.torrent.TorrentCloudService.isServiceRunning
+        val shouldTryForeground = com.example.torrent.DataSyncQuotaTracker.shouldPromoteWorkerToDataSyncFgs(
+            component = com.example.torrent.DataSyncComponent.BACKUP_WORKER
+        )
+        var promotedToDataSyncFgs = false
         if (shouldTryForeground) {
-            runCatching {
+            try {
                 setForeground(createForegroundInfo("Snapshotting database & metadata…", indeterminate = true))
-            }.onFailure { err ->
+                com.example.torrent.DataSyncQuotaTracker.onSessionStarted(com.example.torrent.DataSyncComponent.BACKUP_WORKER)
+                promotedToDataSyncFgs = true
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
+                val reason = "${err::class.java.simpleName}: ${err.message.orEmpty()}"
+                com.example.torrent.DataSyncQuotaTracker.onForegroundStartRejected(
+                    com.example.torrent.DataSyncComponent.BACKUP_WORKER,
+                    reason
+                )
                 AppEventLogger.info(
                     EventCategory.SYSTEM,
-                    "Auto-backup running in standard WorkManager window (${err::class.java.simpleName})"
+                    "Auto-backup running in standard WorkManager window ($reason)"
                 )
             }
         }
@@ -267,6 +279,10 @@ class BackupWorker(
             // Worker interrupted by OS (Doze, process kill, battery saver) — staging already cleaned
             AppEventLogger.warn(EventCategory.SYSTEM, "Auto-backup worker interrupted — safe to retry")
             throw ce
+        } finally {
+            if (promotedToDataSyncFgs) {
+                com.example.torrent.DataSyncQuotaTracker.onSessionStopped(com.example.torrent.DataSyncComponent.BACKUP_WORKER)
+            }
         }
     }
 

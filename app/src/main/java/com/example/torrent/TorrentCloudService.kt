@@ -80,6 +80,7 @@ import org.libtorrent4j.alerts.FileCompletedAlert
 import org.libtorrent4j.alerts.MetadataReceivedAlert
 import org.libtorrent4j.alerts.PieceFinishedAlert
 import org.libtorrent4j.alerts.SaveResumeDataAlert
+import org.libtorrent4j.alerts.SaveResumeDataFailedAlert
 import org.libtorrent4j.alerts.TorrentErrorAlert
 import org.libtorrent4j.alerts.TorrentFinishedAlert
 import org.libtorrent4j.swig.settings_pack
@@ -167,6 +168,11 @@ class TorrentCloudService : Service() {
     private val torrentsPausedForUploadRam = ConcurrentHashMap.newKeySet<String>()
     private val torrentsAutoManagedBeforePause = ConcurrentHashMap.newKeySet<String>()
     private val pendingResumeSaves = java.util.concurrent.atomic.AtomicInteger(0)
+    private val knownTorrentMetaByHash = ConcurrentHashMap<String, Pair<String, String>>()
+    @Volatile
+    private var timedOutByOs = false
+    @Volatile
+    private var lastUrgentCheckpointLogMs = 0L
     private var lastCapBytes = 6656L * 1024L * 1024L
     private var lastPauseThresholdBytes = (6656L * 1024L * 1024L * 0.92).toLong()
     private var lastResumeThresholdBytes = (6656L * 1024L * 1024L * 0.80).toLong()
@@ -904,6 +910,7 @@ class TorrentCloudService : Service() {
                         AlertType.FILE_COMPLETED.swig(),
                         AlertType.TORRENT_FINISHED.swig(),
                         AlertType.SAVE_RESUME_DATA.swig(),
+                        AlertType.SAVE_RESUME_DATA_FAILED.swig(),
                         AlertType.TORRENT_ERROR.swig()
                     )
 
@@ -935,12 +942,24 @@ class TorrentCloudService : Service() {
                                         pendingResumeSaves.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
                                         return
                                     }
-                                    scope.launch {
+                                    val persistScope = if (::app.isInitialized) app.appScope else scope
+                                    persistScope.launch {
                                         try {
                                             persistResumeData(hash, buf)
                                         } finally {
                                             pendingResumeSaves.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
                                         }
+                                    }
+                                }
+                                is SaveResumeDataFailedAlert -> {
+                                    pendingResumeSaves.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
+                                    val hash = runCatching { alert.handle().infoHash().toHex().lowercase() }.getOrNull().orEmpty()
+                                    val errMsg = runCatching { alert.error()?.message }.getOrNull().orEmpty()
+                                    if (errMsg.isNotBlank()) {
+                                        AppEventLogger.warn(
+                                            EventCategory.TORRENT,
+                                            "[FASTRESUME_SYNC] Save failed hash=${hash.take(8)} reason=$errMsg"
+                                        )
                                     }
                                 }
                                 is TorrentErrorAlert -> {
@@ -3004,6 +3023,12 @@ class TorrentCloudService : Service() {
         TeraBoxCloudProvider.uplinkGuardEnabled = prefs.uplinkGuardEnabled
 
         val torrents = app.database.torrentDao().getAllSync()
+        for (t in torrents) {
+            val h = t.infoHash.trim().lowercase()
+            if (h.length == 40) {
+                knownTorrentMetaByHash[h] = t.id to t.name
+            }
+        }
         val hasActiveWork = torrents.any {
             it.stateEnum !in listOf(TorrentState.COMPLETED, TorrentState.PAUSED)
         } || uploadingKeys.isNotEmpty() || activeWorkerUploadKeys.isNotEmpty()
@@ -3434,8 +3459,19 @@ class TorrentCloudService : Service() {
             _trackersByTorrent.value = trackerSnapshot
         }
 
-        // Periodic .fastresume save every 30s so 1 TB torrents never re-hash after reboot
-        if (nowMs - lastResumeSaveMs >= FAST_RESUME_INTERVAL_MS) {
+        // Periodic .fastresume save every 30s (accelerates to every 10s when within 5 min of
+        // Android 15+ 6-hour dataSync limit) so progress, priorities, trackers & peers survive timeout.
+        val urgentCheckpoint = DataSyncQuotaTracker.shouldCheckpointUrgently(nowMs)
+        val resumeIntervalMs = if (urgentCheckpoint) URGENT_FAST_RESUME_INTERVAL_MS else FAST_RESUME_INTERVAL_MS
+        if (urgentCheckpoint && nowMs - lastUrgentCheckpointLogMs >= 60_000L) {
+            lastUrgentCheckpointLogMs = nowMs
+            val snap = DataSyncQuotaTracker.snapshot(nowMs)
+            AppEventLogger.warn(
+                EventCategory.TORRENT,
+                "Approaching Android dataSync 6h limit (remaining=${DataSyncQuotaTracker.formatDurationCompact(snap.remainingBudgetMs)}) — accelerating .fastresume checkpoints to 10s"
+            )
+        }
+        if (nowMs - lastResumeSaveMs >= resumeIntervalMs) {
             lastResumeSaveMs = nowMs
             requestSaveResumeDataForAll()
         }
@@ -3532,15 +3568,23 @@ class TorrentCloudService : Service() {
 
     private suspend fun persistResumeData(infoHash: String, bytes: ByteArray) {
         if (bytes.isEmpty()) return
-        val t = app.database.torrentDao().getByHash(infoHash) ?: return
+        val normHash = infoHash.trim().lowercase()
+        // Prefer in-memory cache so timeout/shutdown checkpoints succeed without needing a Room lookup
+        val cachedMeta = knownTorrentMetaByHash[normHash]
+        val dbEntity = if (cachedMeta == null) app.database.torrentDao().getByHash(normHash) else null
+        val torrentId = cachedMeta?.first ?: dbEntity?.id ?: return
+        val torrentName = cachedMeta?.second ?: dbEntity?.name ?: normHash.take(8)
+        if (dbEntity != null) {
+            knownTorrentMetaByHash[normHash] = torrentId to torrentName
+        }
         val result = fastResumeStore.persist(
-            infoHash = infoHash,
-            torrentId = t.id,
-            torrentName = t.name,
+            infoHash = normHash,
+            torrentId = torrentId,
+            torrentName = torrentName,
             bytes = bytes
         )
-        if (result.success && t.resumeDataPath != result.targetPath) {
-            app.database.torrentDao().updateResumeDataPath(t.id, result.targetPath)
+        if (result.success && (dbEntity == null || dbEntity.resumeDataPath != result.targetPath)) {
+            runCatching { app.database.torrentDao().updateResumeDataPath(torrentId, result.targetPath) }
         }
     }
 
@@ -4096,11 +4140,27 @@ class TorrentCloudService : Service() {
             } else {
                 startForeground(NOTIF_ID, notif)
             }
+            DataSyncQuotaTracker.onSessionStarted(DataSyncComponent.TORRENT_ENGINE)
         }.onFailure { err ->
+            val reason = "${err::class.java.simpleName}: ${err.message.orEmpty()}"
+            DataSyncQuotaTracker.onForegroundStartRejected(DataSyncComponent.TORRENT_ENGINE, reason)
             AppEventLogger.warn(
                 EventCategory.TORRENT,
-                "Foreground promotion deferred safely: ${err::class.java.simpleName}: ${err.message}"
+                "Foreground promotion rejected/deferred by OS: $reason"
             )
+            if (BootRecoveryPolicy.isForegroundServiceRestrictionError(err)) {
+                isServiceRunning = false
+                BootRecoveryPolicy.persistTimeoutMarkerSync(
+                    applicationContext,
+                    "Android prevented background foreground-service start — open app to resume transfers."
+                )
+                BootRecoveryPolicy.postTapToResumeNotification(
+                    context = applicationContext,
+                    title = "Galii Air Driw — Tap to resume",
+                    body = "Android prevented starting transfers from the background. Open the app to resume."
+                )
+                stopSelf()
+            }
         }
     }
 
@@ -4253,47 +4313,57 @@ class TorrentCloudService : Service() {
         }
     }
 
-    // Android 15/16+ (targetSdk 35+) requires dataSync FGS to stop cleanly on timeout to prevent fatal RemoteServiceException.
-    // Not invoked on Android 11 (API 30), where there is no 6-hour dataSync limit.
+    // Android 15/16+ (targetSdk 35+) requires dataSync FGS to stop cleanly within a few seconds
+    // when onTimeout() fires to prevent fatal RemoteServiceException.
+    // This handler MUST stay minimal and non-blocking: NO Thread.sleep loops, NO Room queries,
+    // NO blocking network calls, and NEVER cancels unrelated WorkManager cloud uploads.
+    // Essential timeout recovery state is committed synchronously via SharedPreferences BEFORE
+    // stopSelf() so immediate process kill cannot drop it; appScope is strictly best-effort.
     override fun onTimeout(startId: Int, fgsType: Int) {
-        val msg = "Paused by Android dataSync time limit — tap to resume"
-        AppEventLogger.warn(EventCategory.TORRENT, "Foreground service timeout (type=$fgsType) — saving resume data and pausing engine cleanly")
-        if (::remoteServer.isInitialized) remoteServer.stop()
-        val reqCount = requestSaveResumeDataForAll()
-        if (reqCount > 0) {
-            val deadline = System.currentTimeMillis() + 500L
-            while (pendingResumeSaves.get() > 0 && System.currentTimeMillis() < deadline) {
-                runCatching { Thread.sleep(25L) }
-            }
-        }
-        runCatching {
-            synchronized(engineLock) { session?.pause() }
-        }
-        updatePowerAndWifiLocks(enableWakeLock = false, enableWifiLock = false)
+        timedOutByOs = true
         isServiceRunning = false
-        if (::app.isInitialized) {
-            scope.launch {
-                runCatching { app.preferencesRepository.setBootRecoveryState(msg, needsUserTap = true) }
-            }
-        }
+        val msg = BootRecoveryPolicy.DATA_SYNC_TIMEOUT_PAUSE_MESSAGE
+        val nowMs = System.currentTimeMillis()
+        val quotaSnap = DataSyncQuotaTracker.onTimeoutReceived(nowMs)
+        updatePowerAndWifiLocks(enableWakeLock = false, enableWifiLock = false)
+        BootRecoveryPolicy.persistTimeoutMarkerSync(applicationContext, msg, nowMs)
+        // Post honest actionable notification immediately via lightweight system IPC
         BootRecoveryPolicy.postTapToResumeNotification(
             context = applicationContext,
-            title = "Galii Air Driw — Tap to resume",
+            title = "Galii Air Driw — Downloads paused",
             body = msg
         )
+        // Best-effort mirror to DataStore, remote server shutdown, and event log on appScope
+        if (::app.isInitialized) {
+            val remoteRef = if (::remoteServer.isInitialized) remoteServer else null
+            val usedText = DataSyncQuotaTracker.formatDurationCompact(quotaSnap.usedSharedMs)
+            app.appScope.launch {
+                runCatching { remoteRef?.stop() }
+                runCatching {
+                    app.preferencesRepository.setBootRecoveryState(msg, needsUserTap = true)
+                }
+                AppEventLogger.warn(
+                    EventCategory.TORRENT,
+                    "Authoritative OS onTimeout (type=$fgsType, estSharedDataSyncUsed=$usedText) — stopped cleanly; .fastresume preserved; WorkManager cloud uploads unaffected"
+                )
+            }
+        }
         stopSelf(startId)
     }
 
     override fun onDestroy() {
         isServiceRunning = false
-        AppEventLogger.info(EventCategory.TORRENT, "Engine service destroyed")
-        if (::remoteServer.isInitialized) remoteServer.stop()
+        DataSyncQuotaTracker.onSessionStopped(DataSyncComponent.TORRENT_ENGINE)
+        AppEventLogger.info(EventCategory.TORRENT, "Engine service destroyed (timedOutByOs=$timedOutByOs)")
+        if (::remoteServer.isInitialized) runCatching { remoteServer.stop() }
         watchdogJob?.cancel()
-        val reqCount = requestSaveResumeDataForAll()
-        if (reqCount > 0) {
-            val deadline = System.currentTimeMillis() + 500L
-            while (pendingResumeSaves.get() > 0 && System.currentTimeMillis() < deadline) {
-                runCatching { Thread.sleep(25L) }
+        if (!timedOutByOs) {
+            val reqCount = requestSaveResumeDataForAll()
+            if (reqCount > 0) {
+                val deadline = System.currentTimeMillis() + 500L
+                while (pendingResumeSaves.get() > 0 && System.currentTimeMillis() < deadline) {
+                    runCatching { Thread.sleep(25L) }
+                }
             }
         }
         synchronized(engineLock) {
@@ -4329,6 +4399,7 @@ class TorrentCloudService : Service() {
         const val NOTIF_ID = 4401
         private const val MAX_TORRENT_FILE_BYTES = 25L * 1024L * 1024L
         private const val FAST_RESUME_INTERVAL_MS = 30_000L
+        private const val URGENT_FAST_RESUME_INTERVAL_MS = 10_000L
         private const val MAX_UPLOAD_STRIKES = 3
         private const val IDLE_ENGINE_SHUTDOWN_MS = 30_000L
         private const val UI_STATUS_THROTTLE_MS = 2_000L
@@ -4455,9 +4526,13 @@ class TorrentCloudService : Service() {
                 else context.startService(intent)
                 true
             }.onFailure { err ->
+                val reason = "${err::class.java.simpleName}: ${err.message.orEmpty()}"
+                if (BootRecoveryPolicy.isForegroundServiceRestrictionError(err)) {
+                    DataSyncQuotaTracker.onForegroundStartRejected(DataSyncComponent.TORRENT_ENGINE, reason)
+                }
                 AppEventLogger.warn(
                     EventCategory.TORRENT,
-                    "Recovery FGS start restricted by OS: ${err::class.java.simpleName}: ${err.message}"
+                    "Recovery FGS start restricted by OS: $reason"
                 )
             }.getOrDefault(false)
         }
@@ -4794,8 +4869,10 @@ class TorrentCloudService : Service() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
                 else context.startService(intent)
             }.onFailure { err ->
-                AppEventLogger.warn(EventCategory.TORRENT, "startForegroundService failed for $action: ${err::class.java.simpleName}: ${err.message}")
+                val reason = "${err::class.java.simpleName}: ${err.message.orEmpty()}"
+                AppEventLogger.warn(EventCategory.TORRENT, "startForegroundService failed for $action: $reason")
                 if (BootRecoveryPolicy.isForegroundServiceRestrictionError(err)) {
+                    DataSyncQuotaTracker.onForegroundStartRejected(DataSyncComponent.TORRENT_ENGINE, reason)
                     BootRecoveryPolicy.postTapToResumeNotification(
                         context = context,
                         title = "Galii Air Driw — Tap to resume",

@@ -154,6 +154,7 @@ private fun AirMountRoot(
     val stalledTorrentIds by viewModel.stalledTorrentIds.collectAsStateWithLifecycle()
     val stalledTransferIds by viewModel.stalledTransferIds.collectAsStateWithLifecycle()
     val conflictUiStates by viewModel.conflictUiStates.collectAsStateWithLifecycle()
+    val isBulkVerifyingIdentical by viewModel.isBulkVerifyingIdentical.collectAsStateWithLifecycle()
     val altLimitsActive by viewModel.altLimitsActive.collectAsStateWithLifecycle()
     val ledgerByHash by viewModel.ledgerByHash.collectAsStateWithLifecycle()
     val progressByTorrentId by viewModel.progressByTorrentId.collectAsStateWithLifecycle()
@@ -419,6 +420,8 @@ private fun AirMountRoot(
                         onDeleteRemoteConflict = { viewModel.deleteRemoteConflictTransfer(it) },
                         onSkipAndVerifyConflict = { viewModel.skipAndVerifyConflictTransfer(it) },
                         conflictUiStates = conflictUiStates,
+                        isBulkVerifyingIdentical = isBulkVerifyingIdentical,
+                        onBulkVerifyIdentical = { viewModel.bulkVerifyIdenticalTransfers() },
                         onClearFinished = { viewModel.clearFinishedTransfers() },
                         onClearHistory = { viewModel.clearCompletedHistory() },
                         onUpdateSyncSelection = { s, sp, t, tp -> viewModel.updateSyncSelection(s, sp, t, tp) },
@@ -576,6 +579,8 @@ private fun AirMountRoot(
                         onMaxConcurrentUploadsChange = { viewModel.updateMaxConcurrentUploads(it) },
                         onUploadBandwidthLimitChange = { viewModel.updateUploadBandwidthLimitKbps(it) },
                         onAutoReplaceIncompleteChange = { viewModel.updateAutoReplaceIncompleteUploads(it) },
+                        onAutoVerifyIdenticalChange = { viewModel.updateAutoVerifyIdenticalRemoteFiles(it) },
+                        onSafStagingBudgetMbChange = { viewModel.updateSafStagingBudgetMb(it) },
                         initialCategory = settingsInitialCategory,
                         onConsumeInitialCategory = { settingsInitialCategory = null },
                         onOpenCloudDrives = {

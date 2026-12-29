@@ -221,6 +221,8 @@ fun SettingsScreen(
     onMaxConcurrentUploadsChange: (Int) -> Unit = {},
     onUploadBandwidthLimitChange: (Int) -> Unit = {},
     onAutoReplaceIncompleteChange: (Boolean) -> Unit = {},
+    onAutoVerifyIdenticalChange: (Boolean) -> Unit = {},
+    onSafStagingBudgetMbChange: (Int) -> Unit = {},
     initialCategory: SettingsCategory? = null,
     onConsumeInitialCategory: () -> Unit = {},
     onOpenCloudDrives: () -> Unit = {},
@@ -398,6 +400,8 @@ fun SettingsScreen(
                             onUploadBandwidthLimitChange = onUploadBandwidthLimitChange,
                             onUplinkGuardChange = onUplinkGuardChange,
                             onAutoReplaceIncompleteChange = onAutoReplaceIncompleteChange,
+                            onAutoVerifyIdenticalChange = onAutoVerifyIdenticalChange,
+                            onSafStagingBudgetMbChange = onSafStagingBudgetMbChange,
                             onAutoUploadChange = onAutoUploadChange,
                             onRunAutoUploadNow = onRunAutoUploadNow,
                             onPickWatcherFolder = { watcherPicker.launch(null) },
@@ -1130,6 +1134,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.cloudUploadContent(
     onUploadBandwidthLimitChange: (Int) -> Unit,
     onUplinkGuardChange: (Boolean) -> Unit,
     onAutoReplaceIncompleteChange: (Boolean) -> Unit,
+    onAutoVerifyIdenticalChange: (Boolean) -> Unit,
+    onSafStagingBudgetMbChange: (Int) -> Unit,
     onAutoUploadChange: (Boolean, String, String, Boolean) -> Unit,
     onRunAutoUploadNow: () -> Unit,
     onPickWatcherFolder: () -> Unit,
@@ -1249,6 +1255,47 @@ private fun androidx.compose.foundation.lazy.LazyListScope.cloudUploadContent(
                     testTag = "auto_replace_incomplete_switch",
                     onCheckedChange = onAutoReplaceIncompleteChange
                 )
+                HorizontalDivider()
+                SettingSwitchRow(
+                    title = "Auto-verify identical remote files",
+                    subtitle = "Automatically verify and skip files already present identically in your cloud drive.",
+                    checked = prefs.autoVerifyIdenticalRemoteFiles,
+                    testTag = "auto_verify_identical_switch",
+                    onCheckedChange = onAutoVerifyIdenticalChange
+                )
+                HorizontalDivider()
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val budgetGb = prefs.safStagingBudgetMb / 1024
+                    Text(
+                        text = "SAF Staging Budget: ${budgetGb} GB",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "Max persistent space for staging non-seekable SAF files (32 MB safety reserve always kept; separate from 2 GB Torrent Sandbox).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            1024 to "1 GB (Default)",
+                            2048 to "2 GB",
+                            4096 to "4 GB",
+                            6144 to "6 GB",
+                            8192 to "8 GB"
+                        ).forEach { (mb, label) ->
+                            FilterChip(
+                                selected = prefs.safStagingBudgetMb == mb,
+                                onClick = { onSafStagingBudgetMbChange(mb) },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("saf_staging_budget_chip_$mb")
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -1438,7 +1485,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.backgroundRecoveryCon
                 }
                 SettingSwitchRow(
                     title = "Keep Transfers Active",
-                    subtitle = "Keeps eligible downloads & uploads running when screen is off using the foreground service and active-only wake locks (released when idle).",
+                    subtitle = "Uses the foreground service and active-only wake locks (released when idle). Android 11–14 has no 6-hour timeout, though Doze and OEM limits still apply; Android 15+ enforces a shared 6-hour background dataSync allowance reset by opening the app.",
                     checked = prefs.keepTransfersActive,
                     testTag = "keep_transfers_active_switch",
                     onCheckedChange = onKeepTransfersActiveChange
@@ -1451,6 +1498,32 @@ private fun androidx.compose.foundation.lazy.LazyListScope.backgroundRecoveryCon
                     testTag = "auto_resume_reboot_switch",
                     onCheckedChange = onAutoResumeAfterRebootChange
                 )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth().testTag("background_limits_info_card")
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = com.example.torrent.BootRecoveryPolicy.describeBackgroundLimits(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = glass.textSecondary
+                        )
+                        if (android.os.Build.VERSION.SDK_INT >= 35) {
+                            val quotaSnap = com.example.torrent.DataSyncQuotaTracker.snapshot()
+                            val usedLabel = com.example.torrent.DataSyncQuotaTracker.formatDurationCompact(quotaSnap.usedSharedMs)
+                            val limitLabel = com.example.torrent.DataSyncQuotaTracker.formatDurationCompact(quotaSnap.budgetLimitMs)
+                            val timeoutNote = if (quotaSnap.osTimeoutObserved) " • OS timeout observed" else ""
+                            Text(
+                                text = "Estimated background dataSync usage (diagnostic only — Android enforces the real limit): $usedLabel / $limitLabel$timeoutNote",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (quotaSnap.osTimeoutObserved || quotaSnap.isApproachingLimit) AirAmber else glass.textSecondary,
+                                modifier = Modifier.testTag("datasync_estimated_usage_text")
+                            )
+                        }
+                    }
+                }
                 if (prefs.bootRecoveryStatus.isNotBlank()) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),

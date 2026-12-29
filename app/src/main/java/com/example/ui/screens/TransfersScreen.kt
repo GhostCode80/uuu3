@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -110,6 +112,8 @@ fun TransfersScreen(
     onDeleteRemoteConflict: (TransferEntity) -> Unit = {},
     onSkipAndVerifyConflict: (TransferEntity) -> Unit = {},
     conflictUiStates: Map<String, ConflictTaskUiState> = emptyMap(),
+    isBulkVerifying: Boolean = false,
+    onBulkVerifyIdentical: () -> Unit = {},
     onClearFinished: () -> Unit,
     onClearHistory: () -> Unit = onClearFinished,
     onUpdateSyncSelection: (DriveEntity?, String, DriveEntity?, String) -> Unit,
@@ -136,9 +140,21 @@ fun TransfersScreen(
     val filteredQueue = remember(activeAndFailed, filter) {
         when (filter) {
             TransferFilter.ALL -> activeAndFailed
-            TransferFilter.ACTIVE -> activeAndFailed.filter { it.statusEnum == TransferStatus.RUNNING || it.statusEnum == TransferStatus.QUEUED }
+            TransferFilter.ACTIVE -> activeAndFailed.filter { it.statusEnum == TransferStatus.RUNNING || it.statusEnum == TransferStatus.QUEUED || it.statusEnum.isWaiting }
             TransferFilter.COMPLETED -> emptyList()
             TransferFilter.FAILED -> activeAndFailed.filter { it.statusEnum == TransferStatus.FAILED || it.statusEnum == TransferStatus.CANCELLED }
+        }
+    }
+
+    val eligibleIdenticalCount = remember(filteredQueue, conflictUiStates) {
+        filteredQueue.count { transfer ->
+            RemoteConflictInfo.isEligibleForBulkIdenticalVerify(
+                status = transfer.statusEnum,
+                errorMessage = transfer.errorMessage,
+                targetPath = transfer.targetPath,
+                totalBytes = transfer.totalBytes,
+                uiConflict = conflictUiStates[transfer.id]?.conflict
+            )
         }
     }
 
@@ -240,9 +256,59 @@ fun TransfersScreen(
 
                 if (filter != TransferFilter.COMPLETED) {
                     item {
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                            SectionHeader(title = "ACTIVE UPLOAD QUEUE", trailing = "${filteredQueue.size} ITEMS", modifier = Modifier.weight(1f))
-                            InfoIconButton(topic = HelpTopic.TRANSFER_QUEUE)
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                SectionHeader(
+                                    title = "ACTIVE UPLOAD QUEUE",
+                                    trailing = "${filteredQueue.size} ITEMS",
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (eligibleIdenticalCount > 0 || isBulkVerifying) {
+                                    androidx.compose.material3.FilledTonalButton(
+                                        onClick = onBulkVerifyIdentical,
+                                        enabled = !isBulkVerifying && eligibleIdenticalCount > 0,
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .padding(end = 4.dp)
+                                            .testTag("bulk_verify_identical_button")
+                                    ) {
+                                        if (isBulkVerifying) {
+                                            androidx.compose.material3.CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                "Verifying...",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                maxLines = 1
+                                            )
+                                        } else {
+                                            Icon(
+                                                Icons.Filled.Verified,
+                                                contentDescription = "Verify all identical files",
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                "Verify All Identical ($eligibleIdenticalCount)",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                                InfoIconButton(topic = HelpTopic.TRANSFER_QUEUE)
+                            }
                         }
                     }
 
@@ -477,6 +543,7 @@ private fun TransferRowCard(
             RemoteConflictKind.UNCERTAIN -> glass.accentAmber
         }
         status == TransferStatus.COMPLETED -> glass.accentEmerald
+        status.isWaiting -> glass.accentAmber
         status == TransferStatus.RUNNING || status == TransferStatus.QUEUED -> glass.accentMagenta
         status == TransferStatus.FAILED -> glass.accentRose
         else -> glass.accentAmber
@@ -506,6 +573,7 @@ private fun TransferRowCard(
                             RemoteConflictKind.UNCERTAIN -> Icons.Filled.HelpOutline
                         }
                         status == TransferStatus.COMPLETED -> Icons.Filled.CheckCircle
+                        status.isWaiting -> Icons.Filled.WarningAmber
                         status == TransferStatus.FAILED -> Icons.Filled.ErrorOutline
                         else -> typeIcon
                     },
@@ -577,7 +645,7 @@ private fun TransferRowCard(
                         IconButton(onClick = onCancel, enabled = !isBusy) {
                             Icon(Icons.Filled.Close, contentDescription = "Cancel transfer")
                         }
-                    } else if ((status == TransferStatus.FAILED || status == TransferStatus.CANCELLED) && conflictInfo == null && !isBusy) {
+                    } else if ((status == TransferStatus.FAILED || status == TransferStatus.CANCELLED || status.isWaiting) && conflictInfo == null && !isBusy) {
                         IconButton(
                             onClick = onRetry,
                             modifier = Modifier.testTag("retry_transfer_${transfer.id}")
@@ -633,6 +701,20 @@ private fun TransferRowCard(
                         }
                     }
                 }
+            } else if (transfer.errorMessage.isNotBlank() && status.isWaiting) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = RemoteConflictInfo.stripMarker(transfer.errorMessage),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = glass.accentAmber
+                )
+            } else if (transfer.errorMessage.isNotBlank() && status == TransferStatus.RUNNING) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = transfer.errorMessage,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = glass.textSecondary
+                )
             } else if (transfer.errorMessage.isNotBlank() && status == TransferStatus.FAILED) {
                 Spacer(Modifier.height(4.dp))
                 Text(

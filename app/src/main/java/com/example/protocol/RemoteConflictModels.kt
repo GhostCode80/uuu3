@@ -49,6 +49,19 @@ data class RemoteConflictInfo(
     val detectedAtMs: Long = System.currentTimeMillis()
 ) {
     /**
+     * True ONLY when remote and local byte sizes match AND both hashes are valid
+     * 32-character hexadecimal MD5 checksums that match exactly.
+     * SIZE_MATCH_ONLY, missing MD5, invalid MD5, or mismatches ALWAYS return false.
+     */
+    val isAuthoritativelyVerifiedIdentical: Boolean
+        get() {
+            if (kind != RemoteConflictKind.IDENTICAL) return false
+            if (localSize < 0L || remoteSize < 0L || localSize != remoteSize) return false
+            val validLocal = TeraBoxVerification.sanitizeMd5Hex(localMd5)
+            val validRemote = TeraBoxVerification.sanitizeMd5Hex(remoteMd5)
+            return validLocal.isNotEmpty() && validRemote.isNotEmpty() && validLocal == validRemote
+        }
+    /**
      * Encodes a human-readable summary plus a compact machine-parseable suffix so conflict details
      * persist inside existing `transfers.errorMessage` across app restarts and process death.
      */
@@ -238,6 +251,74 @@ data class RemoteConflictInfo(
         fun stripMarker(errorMessage: String): String {
             return errorMessage.replace(MARKER_REGEX, "").trim()
         }
+
+        /**
+         * Returns true ONLY when a failed/conflicted upload task has authoritative
+         * VERIFIED_IDENTICAL metadata (exact size + matching valid 32-hex MD5).
+         * Excludes SIZE_MATCH_ONLY, checksum mismatches, incomplete, and uncertain tasks.
+         */
+        fun isEligibleForBulkIdenticalVerify(
+            status: com.example.data.TransferStatus,
+            errorMessage: String,
+            targetPath: String,
+            totalBytes: Long,
+            uiConflict: RemoteConflictInfo? = null
+        ): Boolean {
+            if (status != com.example.data.TransferStatus.FAILED) return false
+            val info = uiConflict ?: parseFromErrorMessage(errorMessage, targetPath, totalBytes)
+                ?: return false
+            return info.isAuthoritativelyVerifiedIdentical
+        }
+    }
+}
+
+enum class IdenticalResolveTrigger(val tag: String) {
+    AUTO_PRE_UPLOAD("auto_pre_upload"),
+    AUTO_COMMIT_CONFLICT("auto_commit_conflict"),
+    AUTO_RETRY("auto_retry"),
+    MANUAL("manual"),
+    BULK("bulk")
+}
+
+enum class IdenticalSourceType(val tag: String) {
+    TORRENT_SANDBOX("TORRENT_SANDBOX"),
+    LOCAL_VAULT("LOCAL_VAULT"),
+    OTHER_SOURCE("OTHER_SOURCE")
+}
+
+sealed class SandboxCleanupOutcome {
+    data class Deleted(val freedBytes: Long) : SandboxCleanupOutcome()
+    data object Deferred : SandboxCleanupOutcome()
+    data object NotApplicable : SandboxCleanupOutcome()
+    data class Failed(val reason: String) : SandboxCleanupOutcome()
+}
+
+data class BulkVerifySummary(
+    val verifiedCount: Int,
+    val manualRequiredCount: Int,
+    val cleanupFailedCount: Int,
+    val freedSandboxBytes: Long,
+    val localVaultCompletedCount: Int,
+    val failedCount: Int
+) {
+    fun toUserSummary(): String {
+        val freedMb = freedSandboxBytes / (1024L * 1024L)
+        return when {
+            verifiedCount == 0 && manualRequiredCount > 0 ->
+                "0 files auto-verified. $manualRequiredCount require manual verification."
+            verifiedCount == 0 && failedCount > 0 ->
+                "Verification failed for $failedCount file${if (failedCount == 1) "" else "s"}."
+            cleanupFailedCount > 0 ->
+                "Verified $verifiedCount file${if (verifiedCount == 1) "" else "s"}. $cleanupFailedCount cleanup operation${if (cleanupFailedCount == 1) "" else "s"} failed."
+            manualRequiredCount > 0 ->
+                "Verified $verifiedCount file${if (verifiedCount == 1) "" else "s"}. $manualRequiredCount require manual verification."
+            freedSandboxBytes > 0L -> {
+                val spaceLabel = if (freedMb > 0L) "$freedMb MB" else "${freedSandboxBytes} B"
+                "Verified $verifiedCount identical file${if (verifiedCount == 1) "" else "s"} & freed $spaceLabel of sandbox space"
+            }
+            else ->
+                "Verified $verifiedCount identical file${if (verifiedCount == 1) "" else "s"}"
+        }
     }
 }
 
@@ -275,7 +356,15 @@ sealed class RemoteDeleteVerification {
 sealed class ConflictResolutionResult {
     data class ReplacedAndQueued(val message: String) : ConflictResolutionResult()
     data class RemoteDeleted(val message: String) : ConflictResolutionResult()
-    data class SkippedAndVerified(val message: String) : ConflictResolutionResult()
+    data class SkippedAndVerified(
+        val message: String,
+        val freedBytes: Long = 0L,
+        val sourceType: String = "",
+        val verificationState: String = "",
+        val cleanupResult: String = "",
+        val cleanupFailed: Boolean = false,
+        val alreadyCompleted: Boolean = false
+    ) : ConflictResolutionResult()
     data class RetryQueued(val message: String) : ConflictResolutionResult()
     data class ConflictDetected(val info: RemoteConflictInfo) : ConflictResolutionResult()
     data class Error(val message: String, val isAuthError: Boolean = false) : ConflictResolutionResult()

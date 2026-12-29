@@ -49,6 +49,8 @@ class PreferencesRepository(private val context: Context) {
         val MAX_CONCURRENT_UPLOADS = intPreferencesKey("max_concurrent_uploads")
         val UPLOAD_BANDWIDTH_LIMIT_KBPS = intPreferencesKey("upload_bandwidth_limit_kbps")
         val AUTO_REPLACE_INCOMPLETE_UPLOADS = booleanPreferencesKey("auto_replace_incomplete_uploads")
+        val AUTO_VERIFY_IDENTICAL_REMOTE_FILES = booleanPreferencesKey("auto_verify_identical_remote_files")
+        val SAF_STAGING_BUDGET_MB = intPreferencesKey("saf_staging_budget_mb")
         val SAVE_CREDS_SECURELY = booleanPreferencesKey("save_creds_securely")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ANIMATIONS_ENABLED = booleanPreferencesKey("animations_enabled")
@@ -200,6 +202,8 @@ class PreferencesRepository(private val context: Context) {
             maxConcurrentUploads = (prefs[Keys.MAX_CONCURRENT_UPLOADS] ?: 2).coerceIn(1, 4),
             uploadBandwidthLimitKbps = (prefs[Keys.UPLOAD_BANDWIDTH_LIMIT_KBPS] ?: 0).coerceAtLeast(0),
             autoReplaceIncompleteUploads = prefs[Keys.AUTO_REPLACE_INCOMPLETE_UPLOADS] ?: true,
+            autoVerifyIdenticalRemoteFiles = prefs[Keys.AUTO_VERIFY_IDENTICAL_REMOTE_FILES] ?: true,
+            safStagingBudgetMb = (prefs[Keys.SAF_STAGING_BUDGET_MB] ?: 1024).coerceIn(1024, 16384),
             saveCredentialsSecurely = prefs[Keys.SAVE_CREDS_SECURELY] ?: true,
             themeMode = prefs[Keys.THEME_MODE] ?: "DARK",
             animationsEnabled = prefs[Keys.ANIMATIONS_ENABLED] ?: true,
@@ -437,6 +441,18 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setAutoReplaceIncompleteUploads(enabled: Boolean) {
         context.airMountPrefs.edit {
             it[Keys.AUTO_REPLACE_INCOMPLETE_UPLOADS] = enabled
+        }
+    }
+
+    suspend fun setAutoVerifyIdenticalRemoteFiles(enabled: Boolean) {
+        context.airMountPrefs.edit {
+            it[Keys.AUTO_VERIFY_IDENTICAL_REMOTE_FILES] = enabled
+        }
+    }
+
+    suspend fun setSafStagingBudgetMb(mb: Int) {
+        context.airMountPrefs.edit {
+            it[Keys.SAF_STAGING_BUDGET_MB] = mb.coerceIn(1024, 16384)
         }
     }
 

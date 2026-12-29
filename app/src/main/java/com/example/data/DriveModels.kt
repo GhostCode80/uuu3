@@ -109,9 +109,14 @@ enum class TransferType(val label: String) {
 enum class TransferStatus(val label: String) {
     QUEUED("Queued"),
     RUNNING("Running"),
+    WAITING_FOR_STAGING_SPACE("Waiting for staging storage"),
+    WAITING_FOR_SOURCE_ACCESS("Waiting for source access"),
     COMPLETED("Completed"),
     FAILED("Failed"),
-    CANCELLED("Cancelled")
+    CANCELLED("Cancelled");
+
+    val isWaiting: Boolean
+        get() = this == WAITING_FOR_STAGING_SPACE || this == WAITING_FOR_SOURCE_ACCESS
 }
 
 enum class FileSortOption(val label: String) {
@@ -596,6 +601,8 @@ data class AppPreferences(
     val maxConcurrentUploads: Int = 2, // 1..4 concurrent TeraBox file uploads (default 2)
     val uploadBandwidthLimitKbps: Int = 0, // 0 = Unlimited cloud upload rate limit (KB/s)
     val autoReplaceIncompleteUploads: Boolean = true, // Confirmed Phase 1 default: ON for smaller/incomplete remote files only
+    val autoVerifyIdenticalRemoteFiles: Boolean = true, // Default ON: auto-resolve authoritatively verified IDENTICAL remote files
+    val safStagingBudgetMb: Int = 1024, // Default 1 GiB global non-seekable SAF staging cap (independent of 2 GiB Torrent Sandbox)
     val saveCredentialsSecurely: Boolean = true,
     val themeMode: String = "DARK", // DARK, LIGHT, or SYSTEM
     val animationsEnabled: Boolean = true,
