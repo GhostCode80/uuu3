@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Galii Air Driw"
+rootProject.name = "Water Drive Live"
 
 include(":app")

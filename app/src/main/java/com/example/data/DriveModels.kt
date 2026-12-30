@@ -629,7 +629,7 @@ data class AppPreferences(
     val rateLimitLan: Boolean = false,
     // Connection & Network (qBittorrent-style)
     val peerProtocol: String = "TCP_AND_UTP",
-    val listenPort: Int = 64118,
+    val listenPort: Int = 64219,
     val useUpnpNatPmp: Boolean = true,
     val maxGlobalConnectionsEnabled: Boolean = true,
     val maxGlobalConnections: Int = 60,
@@ -664,7 +664,7 @@ data class AppPreferences(
     val autoBackupEncrypt: Boolean = false,
     val autoBackupDestinationUri: String = "",
     val autoBackupCloudDriveId: String = "",
-    val autoBackupCloudFolderPath: String = "/Backups/GaliiAirDriw",
+    val autoBackupCloudFolderPath: String = "/Backups/WaterDriveLive",
     val lastBackupTimestampMs: Long = 0L,
     val lastBackupSizeBytes: Long = 0L,
     val lastBackupStatus: String = "",
@@ -679,7 +679,9 @@ data class AppPreferences(
     // Diagnostics & Event Logging (DataStore only — zero Room schema changes)
     val diagLoggingEnabled: Boolean = true,
     val diagDetailLevel: String = "INFO",
-    val diagMaxStorageMb: Int = 15
+    val diagMaxStorageMb: Int = 15,
+    // Automated Download-to-Cloud Sync Engine (0 = Off/Manual, 30, 60, 300 seconds)
+    val autoSyncIntervalSeconds: Int = 60
 ) {
     val hasRemoteServerPin: Boolean
         get() = remoteServerPinHash.isNotBlank() && remoteServerPinSalt.isNotBlank()

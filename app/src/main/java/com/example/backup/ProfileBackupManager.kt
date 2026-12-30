@@ -363,7 +363,7 @@ object ProfileBackupManager {
         db: AirMountDatabase,
         sourceFile: File,
         driveId: String,
-        remoteFolderPath: String = "/Backups/GaliiAirDriw"
+        remoteFolderPath: String = "/Backups/WaterDriveLive"
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             require(sourceFile.exists() && sourceFile.length() > 0L) { "Source backup archive is missing" }
@@ -371,7 +371,7 @@ object ProfileBackupManager {
                 ?: throw IllegalStateException("Selected cloud backup drive was not found")
             val provider = DriveClientFactory.create(context, drive)
             require(provider.supportsWrite) { "${drive.name} is read-only" }
-            val folder = PathUtils.normalize(remoteFolderPath.ifBlank { "/Backups/GaliiAirDriw" })
+            val folder = PathUtils.normalize(remoteFolderPath.ifBlank { "/Backups/WaterDriveLive" })
             // Best-effort folder creation if missing
             runCatching {
                 val parts = folder.trim('/').split('/').filter { it.isNotBlank() }
@@ -568,8 +568,10 @@ object ProfileBackupManager {
                 var metaFileCount = 0
                 val metaDir = File(context.filesDir, "torrent_metadata")
                 val seenMeta = mutableSetOf<String>()
+                val maxMetaBytes = 25L * 1024L * 1024L
                 if (metaDir.exists()) {
                     metaDir.listFiles { f -> f.isFile && f.name.endsWith(".torrent", ignoreCase = true) }?.forEach { f ->
+                        if (f.length() !in 1L..maxMetaBytes) return@forEach
                         val bytes = runCatching { f.readBytes() }.getOrNull()
                         if (bytes != null && bytes.isNotEmpty()) {
                             val key = f.name.lowercase()
@@ -583,7 +585,7 @@ object ProfileBackupManager {
                 val legacyTorrentDir = TorrentFileStorage.dir(context)
                 for (t in torrents) {
                     val legacy = File(legacyTorrentDir, "${t.id}.torrent")
-                    if (legacy.exists() && legacy.length() > 0L) {
+                    if (legacy.exists() && legacy.length() in 1L..maxMetaBytes) {
                         val hashName = if (t.infoHash.length == 40) "${t.infoHash.lowercase()}.torrent" else "${t.id}.torrent"
                         if (seenMeta.add(hashName)) {
                             addBytes("torrent_metadata/$hashName", legacy.readBytes())
@@ -598,6 +600,7 @@ object ProfileBackupManager {
                 val resumeDir = File(context.filesDir, "torrent_resume")
                 if (resumeDir.exists()) {
                     resumeDir.listFiles { f -> f.isFile && !f.name.endsWith(".tmp") }?.forEach { f ->
+                        if (f.length() !in 1L..maxMetaBytes) return@forEach
                         val bytes = runCatching { f.readBytes() }.getOrNull()
                         if (bytes != null && bytes.isNotEmpty()) {
                             addBytes("torrent_resume/${f.name}", bytes)
@@ -693,7 +696,7 @@ object ProfileBackupManager {
                 emitProgress(options.trigger, 0.65f, "Packaging archive & checksums...", startedAtMs)
                 val manifest = BackupManifest(
                     formatVersion = BackupManifest.CURRENT_FORMAT_VERSION,
-                    appName = "Galii Air Driw",
+                    appName = "Water Drive Live",
                     appVersion = resolveAppVersion(context),
                     schemaVersion = 10,
                     createdAtMs = System.currentTimeMillis(),
@@ -1050,6 +1053,11 @@ object ProfileBackupManager {
                         isWrongPassword = true
                     )
                 }
+                if (encFile.length() > 2L * 1024L * 1024L) {
+                    return@withContext BackupRestoreResult.Failure(
+                        reason = "Encrypted credentials entry exceeds 2 MB safety limit"
+                    )
+                }
                 val plainBytes = try {
                     BackupCrypto.decryptBytes(encFile.readBytes(), selection.password)
                 } catch (e: BackupCrypto.WrongPasswordOrCorruptedException) {
@@ -1118,9 +1126,26 @@ object ProfileBackupManager {
                 // Drives: preserve existing credentials if backup didn't contain encrypted secrets for that drive
                 for (d in drivesToRestore) {
                     val existing = db.driveDao().getById(d.id)
-                    val mergedDrive = if (d.encryptedPassword.isBlank() && existing != null && existing.encryptedPassword.isNotBlank()) {
+                    val sameIdentity = existing != null &&
+                        existing.protocol.equals(d.protocol, ignoreCase = true) &&
+                        (existing.hostUrl.isBlank() || d.hostUrl.isBlank() || existing.hostUrl.equals(d.hostUrl, ignoreCase = true)) &&
+                        (existing.username.isBlank() || d.username.isBlank() || existing.username.equals(d.username, ignoreCase = true))
+                    val existingMatchesUk = if (existing != null && existing.protocolEnum == com.example.data.DriveProtocol.TERABOX && d.protocolEnum == com.example.data.DriveProtocol.TERABOX) {
+                        val existingUk = extractAccountKey(existing.username, existing.encryptedPassword)
+                        val backupUk = extractAccountKey(d.username, d.encryptedPassword)
+                        existingUk.isBlank() || backupUk.isBlank() || existingUk == backupUk
+                    } else true
+                    val mergedDrive = if (d.encryptedPassword.isBlank() && existing != null && existing.encryptedPassword.isNotBlank() && sameIdentity && existingMatchesUk) {
                         d.copy(encryptedPassword = existing.encryptedPassword)
-                    } else d
+                    } else {
+                        if (existing != null && (!sameIdentity || !existingMatchesUk)) {
+                            com.example.diagnostics.AppEventLogger.warn(
+                                com.example.diagnostics.EventCategory.BACKUP,
+                                "[RESTORE_IDENTITY_GUARD] Drive slot ${d.id} identity changed (${existing.protocol}/${existing.username} vs ${d.protocol}/${d.username}) — refusing to inherit existing credentials"
+                            )
+                        }
+                        d
+                    }
                     if (mergedDrive.protocolEnum != com.example.data.DriveProtocol.LOCAL &&
                         mergedDrive.protocolEnum != com.example.data.DriveProtocol.SAF &&
                         mergedDrive.encryptedPassword.isBlank()
@@ -1324,7 +1349,7 @@ object ProfileBackupManager {
         }
         return BackupManifest(
             formatVersion = j.optInt("formatVersion", 1),
-            appName = j.optString("appName", "Galii Air Driw"),
+            appName = j.optString("appName", "Water Drive Live"),
             appVersion = j.optString("appVersion", "1.0"),
             schemaVersion = j.optInt("schemaVersion", 10),
             createdAtMs = j.optLong("createdAtMs", 0L),
@@ -1441,7 +1466,7 @@ object ProfileBackupManager {
                 encrypt = j.optBoolean("autoBackupEncrypt", false),
                 destinationUri = j.optString("autoBackupDestinationUri", ""),
                 cloudDriveId = if (j.has("autoBackupCloudDriveId")) j.optString("autoBackupCloudDriveId", "") else null,
-                cloudFolderPath = if (j.has("autoBackupCloudFolderPath")) j.optString("autoBackupCloudFolderPath", "/Backups/GaliiAirDriw") else null
+                cloudFolderPath = if (j.has("autoBackupCloudFolderPath")) j.optString("autoBackupCloudFolderPath", "/Backups/WaterDriveLive") else null
             )
         }
     }
@@ -1760,6 +1785,19 @@ object ProfileBackupManager {
             )
         }
         return out
+    }
+
+    // ---- Account identity guard helpers ----
+
+    internal fun extractAccountKey(username: String, encryptedOrRawSecret: String): String {
+        val u = username.trim().lowercase()
+        val ukFromUser = Regex("""(?:^|[|;:\s])uk[=:]([0-9]{4,})""").find(u)?.groupValues?.get(1)
+        if (!ukFromUser.isNullOrBlank()) return ukFromUser
+        if (encryptedOrRawSecret.isNotBlank()) {
+            val ukFromCookie = Regex("""(?:^|[;\s])uk=([0-9]{4,})""").find(encryptedOrRawSecret)?.groupValues?.get(1)
+            if (!ukFromCookie.isNullOrBlank()) return ukFromCookie
+        }
+        return ""
     }
 
     // ---- File/ZIP helpers ----

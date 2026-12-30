@@ -636,7 +636,7 @@ class TeraBoxCloudProvider(
         runCatching {
             val req = Request.Builder().url("$host/main?category=all").withTeraHeaders(host, isApi = false).get().build()
             client.newCall(req).execute().use { resp ->
-                val html = resp.body?.string().orEmpty()
+                val html = readBoundedResponseText(resp, maxBytes = 6 * 1024 * 1024)
                 if (foundJs.isBlank() || forceRefresh) {
                     val m = Regex("""fn%28%22([A-Fa-f0-9]+)%22%29""").find(html)
                         ?: Regex(""""jsToken"\s*:\s*"([^"]+)"""").find(html)
@@ -658,7 +658,7 @@ class TeraBoxCloudProvider(
                     .get()
                     .build()
                 client.newCall(req).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
+                    val body = readBoundedResponseText(resp)
                     if (body.trimStart().startsWith("{")) {
                         val json = JSONObject(body)
                         val bds = json.optJSONObject("data")?.optString("bdstoken")
@@ -674,6 +674,9 @@ class TeraBoxCloudProvider(
         foundJs to foundBds
     }
 
+    private fun readBoundedResponseBody(resp: okhttp3.Response, maxBytes: Int = 4 * 1024 * 1024): String =
+        readBoundedResponseText(resp, maxBytes)
+
     private suspend fun executeJsonAcrossMirrors(
         forceRefreshTokens: Boolean = false,
         buildRequest: (host: String, jsToken: String, bdstoken: String) -> Request
@@ -686,7 +689,7 @@ class TeraBoxCloudProvider(
                 val req = buildRequest(host, jsToken, bdstoken)
                 client.newCall(req).execute().use { resp ->
                     val code = resp.code
-                    val body = resp.body?.string().orEmpty()
+                    val body = readBoundedResponseBody(resp)
                     if (code == 429) {
                         val retryAfterMs = resp.header("Retry-After")?.trim()?.toLongOrNull()
                             ?.let { (it * 1000L).coerceIn(1_500L, 10_000L) } ?: 2_500L
@@ -709,16 +712,24 @@ class TeraBoxCloudProvider(
                     }
                     val json = JSONObject(body)
                     val errno = json.optInt("errno", 0)
-                    // Refresh jsToken once if TeraBox requests token renewal
-                    if ((errno == 4000020 || errno == 4000023 || errno == -6) && jsToken.isNotBlank()) {
+                    // Refresh jsToken/bdstoken once if TeraBox requests renewal or rejects CSRF (including blank initial jsToken)
+                    if (errno == 4000020 || errno == 4000023 || errno == -6 || errno == 105) {
                         val (freshJs, freshBds) = ensureTokens(host, forceRefresh = true)
                         if (freshJs != jsToken || freshBds != bdstoken) {
                             val retryReq = buildRequest(host, freshJs, freshBds)
                             client.newCall(retryReq).execute().use { retryResp ->
-                                val retryBody = retryResp.body?.string().orEmpty()
+                                val retryBody = readBoundedResponseBody(retryResp)
                                 if (retryResp.isSuccessful && retryBody.trimStart().startsWith("{")) {
-                                    resolvedHost = host
-                                    return@withContext host to JSONObject(retryBody)
+                                    val retryJson = runCatching { JSONObject(retryBody) }.getOrNull()
+                                    if (retryJson != null) {
+                                        val retryErrno = retryJson.optInt("errno", 0)
+                                        if (retryErrno != -6 && retryErrno != 105 && retryErrno != 400141) {
+                                            resolvedHost = host
+                                            return@withContext host to retryJson
+                                        }
+                                        lastError = IllegalStateException(describeErrno(retryErrno, host))
+                                        continue
+                                    }
                                 }
                             }
                         }
@@ -1626,15 +1637,15 @@ class TeraBoxCloudProvider(
                             severity = com.example.diagnostics.DiagnosticSeverity.INFO,
                             category = com.example.diagnostics.BlackBoxCategory.CLOUD_API,
                             component = "TERABOX_UPLOAD",
+                            message = "TeraBox session refreshed (cached=$cachedBlockCount/$totalChunks)",
                             operation = "session_refresh",
                             outcome = com.example.diagnostics.DiagnosticOutcome.RECOVERED,
                             reasonCode = "fresh_session_created",
                             correlationId = opId,
-                            transferIdRaw = fileRowId,
+                            transferIdRaw = fileRowId.orEmpty(),
                             durationMs = preLatencyMs,
                             retryAttempt = sessionAttempt,
-                            safeMessage = "TeraBox session refreshed (cached=$cachedBlockCount/$totalChunks)",
-                            metadata = mapOf(
+                            meta = mapOf(
                                 "cached_chunks" to cachedBlockCount,
                                 "total_chunks" to totalChunks,
                                 "missing_chunks" to missingBlocks.size,
@@ -1649,14 +1660,14 @@ class TeraBoxCloudProvider(
                             severity = com.example.diagnostics.DiagnosticSeverity.INFO,
                             category = com.example.diagnostics.BlackBoxCategory.CLOUD_API,
                             component = "TERABOX_UPLOAD",
+                            message = "TeraBox upload session created (chunks=$totalChunks, cached=$cachedBlockCount)",
                             operation = "precreate",
                             outcome = com.example.diagnostics.DiagnosticOutcome.SUCCESS,
                             reasonCode = "session_ready",
                             correlationId = opId,
-                            transferIdRaw = fileRowId,
+                            transferIdRaw = fileRowId.orEmpty(),
                             durationMs = preLatencyMs,
-                            safeMessage = "TeraBox upload session created (chunks=$totalChunks, cached=$cachedBlockCount)",
-                            metadata = mapOf(
+                            meta = mapOf(
                                 "total_chunks" to totalChunks,
                                 "cached_chunks" to cachedBlockCount,
                                 "size_bucket" to com.example.diagnostics.DiagnosticCorrelation.fileSizeBucket(fileSize)
@@ -1723,7 +1734,7 @@ class TeraBoxCloudProvider(
                         val recStart = System.currentTimeMillis()
                         withTrackedCall(fileRowId, client.newCall(req)) { call ->
                             call.execute().use { resp ->
-                                val body = resp.body?.string().orEmpty()
+                                val body = readBoundedResponseText(resp)
                                 val latMs = (System.currentTimeMillis() - recStart).coerceAtLeast(0L)
                                 if (resp.code !in 200..299 || !body.trimStart().startsWith("{")) {
                                     BlackBoxLogger.logCloudApi(
@@ -1767,14 +1778,14 @@ class TeraBoxCloudProvider(
                                     severity = if (sameSessionConfirmed) com.example.diagnostics.DiagnosticSeverity.INFO else com.example.diagnostics.DiagnosticSeverity.WARN,
                                     category = com.example.diagnostics.BlackBoxCategory.CLOUD_API,
                                     component = "TERABOX_UPLOAD",
+                                    message = if (sameSessionConfirmed) "Chunk #$seq confirmed remotely — reused without retransmission" else "Chunk #$seq unconfirmed remotely — retrying safely",
                                     operation = "reconcile_chunk",
                                     outcome = if (sameSessionConfirmed) com.example.diagnostics.DiagnosticOutcome.RECOVERED else com.example.diagnostics.DiagnosticOutcome.RETRY,
                                     reasonCode = if (sameSessionConfirmed) "remote_ack_confirmed" else "remote_ack_missing",
                                     correlationId = opId,
-                                    transferIdRaw = fileRowId,
+                                    transferIdRaw = fileRowId.orEmpty(),
                                     durationMs = latMs,
-                                    safeMessage = if (sameSessionConfirmed) "Chunk #$seq confirmed remotely — reused without retransmission" else "Chunk #$seq unconfirmed remotely — retrying safely",
-                                    metadata = mapOf("chunk_index" to seq, "explicit_block_list" to recInfo.hasExplicitBlockList, "http_status" to resp.code)
+                                    meta = mapOf("chunk_index" to seq, "explicit_block_list" to recInfo.hasExplicitBlockList, "http_status" to resp.code)
                                 )
                                 sameSessionConfirmed
                             }
@@ -1828,7 +1839,7 @@ class TeraBoxCloudProvider(
                                         (resp.receivedResponseAtMillis - resp.sentRequestAtMillis).coerceAtLeast(0L)
                                     }
                                     val netOverheadMs = (chunkLat - storageReadMs - serverRespMs).coerceAtLeast(0L)
-                                    val respBody = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+                                    val respBody = runCatching { readBoundedResponseText(resp) }.getOrDefault("")
                                     val validation = validateChunkResponse(resp.code, respBody, expectedMd5)
                                     val logErrno = if (validation.errno != 0) validation.errno else null
 
@@ -1891,21 +1902,21 @@ class TeraBoxCloudProvider(
                                                 durationMs = serverRespMs
                                             )
                                             if (attempt > 0) {
-                                                BlackBoxLogger.recordSeparatedBytes(duplicateBytesRetransmitted = sliceLen)
+                                                BlackBoxLogger.recordSeparatedBytes(duplicateRetransmitted = sliceLen)
                                                 BlackBoxLogger.logStructured(
                                                     eventName = com.example.diagnostics.DiagnosticEventNames.TERABOX_CHUNK_RETRANSMITTED,
                                                     severity = com.example.diagnostics.DiagnosticSeverity.WARN,
                                                     category = com.example.diagnostics.BlackBoxCategory.CLOUD_API,
                                                     component = "TERABOX_UPLOAD",
+                                                    message = "Chunk #$seq retransmitted (${sliceLen}B, attempt=${attempt + 1})",
                                                     operation = "chunk_retry",
                                                     outcome = com.example.diagnostics.DiagnosticOutcome.RETRY,
                                                     reasonCode = "retransmitted_after_error",
                                                     correlationId = opId,
-                                                    transferIdRaw = fileRowId,
+                                                    transferIdRaw = fileRowId.orEmpty(),
                                                     durationMs = chunkLat,
                                                     retryAttempt = attempt,
-                                                    safeMessage = "Chunk #$seq retransmitted (${sliceLen}B, attempt=${attempt + 1})",
-                                                    metadata = mapOf("chunk_index" to seq, "bytes" to sliceLen)
+                                                    meta = mapOf("chunk_index" to seq, "bytes" to sliceLen)
                                                 )
                                             }
                                         }
@@ -2000,19 +2011,19 @@ class TeraBoxCloudProvider(
                                 )
                             if (shouldReconcile && reconcileChunkStateViaPrecreate(seq)) {
                                 // Remote server explicitly confirmed this chunk is already stored in this session!
-                                BlackBoxLogger.recordSeparatedBytes(remoteBytesReused = sliceLen)
+                                BlackBoxLogger.recordSeparatedBytes(remoteReused = sliceLen)
                                 BlackBoxLogger.logStructured(
                                     eventName = com.example.diagnostics.DiagnosticEventNames.CHUNK_REMOTE_ACK_REUSED,
                                     severity = com.example.diagnostics.DiagnosticSeverity.INFO,
                                     category = com.example.diagnostics.BlackBoxCategory.CLOUD_API,
                                     component = "TERABOX_UPLOAD",
+                                    message = "Reused remotely confirmed chunk #$seq (${sliceLen}B) without duplicate upload",
                                     operation = "reconcile_reuse",
                                     outcome = com.example.diagnostics.DiagnosticOutcome.RECOVERED,
                                     reasonCode = "ambiguous_ack_confirmed_remote",
                                     correlationId = opId,
-                                    transferIdRaw = fileRowId,
-                                    safeMessage = "Reused remotely confirmed chunk #$seq (${sliceLen}B) without duplicate upload",
-                                    metadata = mapOf("chunk_index" to seq, "bytes" to sliceLen)
+                                    transferIdRaw = fileRowId.orEmpty(),
+                                    meta = mapOf("chunk_index" to seq, "bytes" to sliceLen)
                                 )
                                 chunkOk = true
                                 break
@@ -2263,7 +2274,7 @@ class TeraBoxCloudProvider(
                 withTrackedCall(fileRowId, client.newCall(createReq)) { call ->
                     call.execute().use { resp ->
                         val mergeLat = (System.currentTimeMillis() - mergeStart).coerceAtLeast(0L)
-                        val body = resp.body?.string().orEmpty()
+                        val body = readBoundedResponseText(resp)
                         val mergeCheck = validateMergeCreateResponse(resp.code, body, fileSize, expectedSingleMd5)
                         com.example.workers.UploadScheduler.recordMergeLatency(mergeLat, mergeCheck.errno, resp.code)
 
@@ -2292,6 +2303,7 @@ class TeraBoxCloudProvider(
                             },
                             category = com.example.diagnostics.BlackBoxCategory.CLOUD_API,
                             component = "TERABOX_UPLOAD",
+                            message = "TeraBox merge verdict=${mergeCheck.verdict.name} errno=${mergeCheck.errno} http=${resp.code}",
                             operation = "merge_create",
                             outcome = if (mergeCheck.verdict == MergeResponseVerdict.OK_NEEDS_LIST_VERIFY) {
                                 com.example.diagnostics.DiagnosticOutcome.SUCCESS
@@ -2300,11 +2312,10 @@ class TeraBoxCloudProvider(
                             },
                             reasonCode = mergeCheck.verdict.name,
                             correlationId = opId,
-                            transferIdRaw = fileRowId,
+                            transferIdRaw = fileRowId.orEmpty(),
                             durationMs = mergeLat,
                             retryAttempt = attempt,
-                            safeMessage = "TeraBox merge verdict=${mergeCheck.verdict.name} errno=${mergeCheck.errno} http=${resp.code}",
-                            metadata = mapOf("http_status" to resp.code, "errno" to mergeCheck.errno, "merge_ms" to mergeLat)
+                            meta = mapOf("http_status" to resp.code, "errno" to mergeCheck.errno, "merge_ms" to mergeLat)
                         )
 
                         when (mergeCheck.verdict) {
@@ -2564,7 +2575,7 @@ class TeraBoxCloudProvider(
             .build()
         withTrackedCall(fileRowId, client.newCall(locReq)) { call ->
             call.execute().use { resp ->
-                val json = JSONObject(resp.body?.string().orEmpty())
+                val json = JSONObject(readBoundedResponseText(resp))
                 buildList {
                     val primary = json.optString("host")
                     if (primary.isNotBlank()) add("https://$primary")
@@ -3117,6 +3128,25 @@ class TeraBoxCloudProvider(
             }
         }
         results
+    }
+    /**
+     * Lists a single remote directory (relative to [drive.basePath]) via `/api/list`.
+     * Returns `(errno, files)` so [com.example.workers.AutoSyncCoordinator] can batch
+     * verification per parent folder and apply exponential backoff on throttling/errors.
+     */
+    suspend fun listDirectoryForSync(relativeDir: String): Pair<Int, List<RemoteFile>> = withContext(Dispatchers.IO) {
+        val fullDir = normalizeRemoteDir(PathUtils.join(drive.basePath.ifBlank { "/" }, relativeDir))
+        listRawEntries(fullDir)
+    }
+
+    /**
+     * Invalidates cached stats and verified path entries for a target remote directory
+     * (e.g. "/Torrents/<TorrentName>") so UI explorers see fresh cloud state after sync.
+     */
+    fun invalidateFolderCache(relativeDir: String) {
+        val fullDir = normalizeRemoteDir(PathUtils.join(drive.basePath.ifBlank { "/" }, relativeDir))
+        invalidateStatsCacheForAncestors(fullDir)
+        verifiedFolderCache.remove("${drive.id}|${fullDir.lowercase()}")
     }
 }
 

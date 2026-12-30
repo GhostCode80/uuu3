@@ -629,7 +629,7 @@ fun ConnectionSettingsDialog(
                 onClick = {
                     onSave(
                         peerProtocol,
-                        listenPort.trim().toIntOrNull()?.coerceIn(1024, 65535) ?: 64118,
+                        listenPort.trim().toIntOrNull()?.coerceIn(1024, 65535) ?: 64219,
                         useUpnp,
                         maxGlobalConnEn,
                         maxGlobalConn.trim().toIntOrNull()?.coerceIn(10, 2000) ?: 200,
@@ -706,7 +706,7 @@ fun ConnectionSettingsDialog(
             OutlinedTextField(
                 value = listenPort,
                 onValueChange = { listenPort = it.filter(Char::isDigit) },
-                label = { Text("Incoming port (default 64118)") },
+                label = { Text("Incoming port (default 64219)") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 colors = glassFieldColors(),

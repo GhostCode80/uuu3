@@ -144,7 +144,8 @@ class TorrentFileUploadWorker(
                 fileIndex = fileIndex,
                 fileName = dbFile.fileName,
                 maxSlotsOverride = effectiveMaxSlots,
-                nowMs = nowMs
+                nowMs = nowMs,
+                ownerId = lockOwner
             )
         ) {
             BlackBoxLogger.logFileOp(
@@ -187,21 +188,24 @@ class TorrentFileUploadWorker(
                 leaseDurationMs = LEASE_DURATION_MS
             )
         } catch (e: Throwable) {
-            UploadScheduler.release(fileRowId)
+            UploadScheduler.release(fileRowId, ownerId = lockOwner)
             throw e
         }
         if (fencingToken == null) {
-            UploadScheduler.release(fileRowId)
-            val txExists = db.transferDao().getById(transferId) != null
-            if (!txExists) {
+            UploadScheduler.release(fileRowId, ownerId = lockOwner)
+            val tx = db.transferDao().getById(transferId)
+            if (tx == null) {
                 AppEventLogger.warn(
                     EventCategory.CLOUD,
                     "[UPLOAD_DEDUP] Missing TransferEntity for transfer=$transferId file=$fileRowId — keeping file at ${dbFile.stageEnum.name} for recovery"
                 )
-            } else {
-                BlackBoxLogger.logFileOp("UPLOAD_LOCK_HELD", localFile.absolutePath, "transfer=$transferId owner=$lockOwner skipped")
+                return Result.retry()
             }
-            return Result.success()
+            if (tx.statusEnum == TransferStatus.COMPLETED || dbFile.cloudUploaded || dbFile.isUploadVerifiedOrLater) {
+                return Result.success()
+            }
+            BlackBoxLogger.logFileOp("UPLOAD_LOCK_HELD", localFile.absolutePath, "transfer=$transferId owner=$lockOwner retrying")
+            return Result.retry()
         }
 
         val expectedBytes = localFile.length()
@@ -483,7 +487,7 @@ class TorrentFileUploadWorker(
                             )
                         },
                         onQueueAdvance = { _, _ ->
-                            UploadScheduler.release(fileRowId)
+                            UploadScheduler.release(fileRowId, ownerId = lockOwner)
                             TorrentCloudService.sendAction(app, TorrentCloudService.ACTION_WORKER_VERIFIED, torrentId)
                         }
                     )
@@ -569,7 +573,7 @@ class TorrentFileUploadWorker(
             return if (quarantineNow) Result.failure() else Result.retry()
         } finally {
             db.transferDao().releaseLockWithFence(transferId, lockOwner, fencingToken)
-            UploadScheduler.release(fileRowId)
+            UploadScheduler.release(fileRowId, ownerId = lockOwner)
             TorrentCloudService.markWorkerUploadFinished(fileRowId, infoHash, fileIndex)
         }
     }

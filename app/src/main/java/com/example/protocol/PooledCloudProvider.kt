@@ -7,7 +7,6 @@ import com.example.data.DriveEntity
 import com.example.data.DriveProtocol
 import com.example.data.RemoteFile
 import com.example.data.StorageQuota
-import kotlinx.coroutines.runBlocking
 import java.io.InputStream
 import java.io.OutputStream
 
@@ -25,12 +24,11 @@ class PooledCloudProvider(
     override val displayLabel: String = "Pool (${poolDrive.normalizedLetter})"
     override val supportsWrite: Boolean get() = !poolDrive.readOnly
 
-    private fun memberDrives(): List<DriveEntity> = runBlocking {
+    private suspend fun memberDrives(): List<DriveEntity> =
         AirMountDatabase.getInstance(context).driveDao().getMountedSync()
             .filter { it.id != poolDrive.id && it.protocolEnum != DriveProtocol.POOLED }
-    }
 
-    private fun resolveTarget(virtualPath: String): Pair<DriveEntity, String> {
+    private suspend fun resolveTarget(virtualPath: String): Pair<DriveEntity, String> {
         val norm = PathUtils.normalize(virtualPath)
         val seg = norm.trimStart('/').substringBefore('/')
         val rest = "/" + norm.trimStart('/').substringAfter('/', "")

@@ -161,6 +161,56 @@ class NonSeekableSafStager(
             .filter { it.key != excludeKeyHash }
             .sumOf { (hash, reserved) -> (reserved - onDiskBytesForHash(hash)).coerceAtLeast(0L) }
 
+    private data class StagingUsageSnapshot(
+        val diskTotalBytes: Long,
+        val unwrittenOtherReservedBytes: Long,
+        val committedTotalBytes: Long
+    )
+
+    /**
+     * Single-pass snapshot of on-disk staging files and active reservations while holding
+     * [budgetLock]. Uses max(reserved, onDisk) for every other reserved key so concurrent
+     * writes or `.stage.part` -> `.stage` renames can never fall between two separate stat calls
+     * and allow more uploads than [maxTotalStagingBytes].
+     */
+    private fun snapshotUsageAndReservedLocked(excludeKeyHash: String): StagingUsageSnapshot {
+        val files = stagingDir.listFiles { f ->
+            f.isFile && (f.name.endsWith(".stage") || f.name.endsWith(".stage.part"))
+        } ?: emptyArray()
+        var diskTotal = 0L
+        var nonReservedDisk = 0L
+        val reservedOnDisk = hashMapOf<String, Long>()
+        for (f in files) {
+            val len = f.length().coerceAtLeast(0L)
+            diskTotal += len
+            val name = f.name
+            val hash = when {
+                name.endsWith(".stage.part") -> name.removeSuffix(".stage.part")
+                name.endsWith(".stage") -> name.removeSuffix(".stage")
+                else -> ""
+            }
+            if (hash.isNotEmpty() && hash in reservedBytesByKey) {
+                reservedOnDisk[hash] = (reservedOnDisk[hash] ?: 0L) + len
+            } else {
+                nonReservedDisk += len
+            }
+        }
+        var unwrittenOther = 0L
+        var worstCaseReservedOther = 0L
+        for ((hash, reserved) in reservedBytesByKey) {
+            if (hash == excludeKeyHash) continue
+            val onDisk = reservedOnDisk[hash] ?: 0L
+            unwrittenOther += (reserved - onDisk).coerceAtLeast(0L)
+            worstCaseReservedOther += maxOf(reserved, onDisk)
+        }
+        val selfOnDisk = reservedOnDisk[excludeKeyHash] ?: 0L
+        return StagingUsageSnapshot(
+            diskTotalBytes = diskTotal,
+            unwrittenOtherReservedBytes = unwrittenOther,
+            committedTotalBytes = nonReservedDisk + worstCaseReservedOther + selfOnDisk
+        )
+    }
+
     fun updateMaxTotalStagingBytes(budgetBytes: Long) {
         synchronized(budgetLock) {
             maxTotalStagingBytes = budgetBytes.coerceIn(
@@ -207,11 +257,12 @@ class NonSeekableSafStager(
         }
         val keyHash = safeHashKey(key)
         val result = synchronized(budgetLock) {
-            val usedBytes = currentStagingUsageBytes()
-            val otherReserved = outstandingReservedOtherBytesLocked(keyHash)
+            val snap = snapshotUsageAndReservedLocked(keyHash)
+            val usedBytes = snap.diskTotalBytes
+            val otherReserved = snap.unwrittenOtherReservedBytes
             val freeBytes = availableSpaceProvider(stagingDir)
             val effectiveFree = (freeBytes - otherReserved).coerceAtLeast(0L)
-            val projectedTotal = usedBytes + otherReserved + expectedBytes
+            val projectedTotal = snap.committedTotalBytes + expectedBytes
             val requiredFree = expectedBytes + reserveBytes
             when {
                 projectedTotal > maxTotalStagingBytes -> StagingPreflightResult.InsufficientStagingCapacity(
@@ -245,12 +296,12 @@ class NonSeekableSafStager(
                 severity = com.example.diagnostics.DiagnosticSeverity.WARN,
                 category = BlackBoxCategory.FILE_OP,
                 component = "SAF_STAGING",
+                message = "SAF_PREFLIGHT_DENIED: ${result.reason}",
                 operation = "preflight",
                 outcome = com.example.diagnostics.DiagnosticOutcome.BLOCKED,
                 reasonCode = "insufficient_staging_capacity",
                 transferIdRaw = keyHash,
-                safeMessage = "SAF staging preflight denied: ${result.reason}",
-                metadata = mapOf(
+                meta = mapOf(
                     "required_bytes" to result.requiredBytes,
                     "free_bytes" to result.availableFreeBytes,
                     "budget_bytes" to result.budgetBytes,
@@ -263,12 +314,12 @@ class NonSeekableSafStager(
                 severity = com.example.diagnostics.DiagnosticSeverity.INFO,
                 category = BlackBoxCategory.FILE_OP,
                 component = "SAF_STAGING",
+                message = "SAF staging preflight passed (${com.example.diagnostics.DiagnosticCorrelation.fileSizeBucket(result.requiredBytes)})",
                 operation = "preflight",
                 outcome = com.example.diagnostics.DiagnosticOutcome.SUCCESS,
                 reasonCode = "capacity_available",
                 transferIdRaw = keyHash,
-                safeMessage = "SAF staging preflight passed (${com.example.diagnostics.DiagnosticCorrelation.fileSizeBucket(result.requiredBytes)})",
-                metadata = mapOf(
+                meta = mapOf(
                     "size_bucket" to com.example.diagnostics.DiagnosticCorrelation.fileSizeBucket(result.requiredBytes),
                     "required_bytes" to result.requiredBytes,
                     "free_bytes" to result.availableFreeBytes,
@@ -293,9 +344,10 @@ class NonSeekableSafStager(
     }
 
     fun capacitySnapshot(): StagingCapacitySnapshot = synchronized(budgetLock) {
-        val usedBytes = currentStagingUsageBytes()
+        val snap = snapshotUsageAndReservedLocked("")
+        val usedBytes = snap.diskTotalBytes
         val reservedTotal = reservedBytesByKey.values.sum()
-        val unwrittenReserved = outstandingReservedOtherBytesLocked("")
+        val unwrittenReserved = snap.unwrittenOtherReservedBytes
         val freeBytes = runCatching { availableSpaceProvider(stagingDir) }.getOrDefault(0L)
         StagingCapacitySnapshot(
             usageBytes = usedBytes,
@@ -310,9 +362,10 @@ class NonSeekableSafStager(
     }
 
     private fun tryReserveSpace(keyHash: String, expectedBytes: Long): String? = synchronized(budgetLock) {
-        val existingDiskUsage = currentStagingUsageBytes()
-        val otherReserved = outstandingReservedOtherBytesLocked(keyHash)
-        val projectedTotal = existingDiskUsage + otherReserved + expectedBytes
+        val snap = snapshotUsageAndReservedLocked(keyHash)
+        val existingDiskUsage = snap.diskTotalBytes
+        val otherReserved = snap.unwrittenOtherReservedBytes
+        val projectedTotal = snap.committedTotalBytes + expectedBytes
         if (projectedTotal > maxTotalStagingBytes) {
             return "Staging storage budget exceeded (used=${existingDiskUsage / (1024L * 1024L)}MB reserved=${otherReserved / (1024L * 1024L)}MB need=${expectedBytes / (1024L * 1024L)}MB budget=${maxTotalStagingBytes / (1024L * 1024L)}MB)"
         }
@@ -324,9 +377,8 @@ class NonSeekableSafStager(
         }
         reservedBytesByKey[keyHash] = expectedBytes
         activeStageHashes.add(keyHash)
-        val activeTotal = existingDiskUsage + otherReserved + expectedBytes
-        if (activeTotal > peakReservedBytesInternal) {
-            peakReservedBytesInternal = activeTotal
+        if (projectedTotal > peakReservedBytesInternal) {
+            peakReservedBytesInternal = projectedTotal
         }
         null
     }
@@ -454,19 +506,19 @@ class NonSeekableSafStager(
             }
 
             val stageElapsedMs = (System.currentTimeMillis() - stageStartMs).coerceAtLeast(1L)
-            BlackBoxLogger.recordSeparatedBytes(stagingBytesWritten = totalWritten)
+            BlackBoxLogger.recordSeparatedBytes(stagingWritten = totalWritten)
             BlackBoxLogger.logStructured(
                 eventName = com.example.diagnostics.DiagnosticEventNames.SAF_STAGING_COMPLETED,
                 severity = com.example.diagnostics.DiagnosticSeverity.INFO,
                 category = BlackBoxCategory.FILE_OP,
                 component = "SAF_STAGING",
+                message = "SAF staging completed (${com.example.diagnostics.DiagnosticCorrelation.fileSizeBucket(totalWritten)}, chunks=${blockMd5s.size})",
                 operation = "stage_copy",
                 outcome = com.example.diagnostics.DiagnosticOutcome.SUCCESS,
                 reasonCode = "staged_verified",
                 transferIdRaw = keyHash,
                 durationMs = stageElapsedMs,
-                safeMessage = "SAF staging completed (${com.example.diagnostics.DiagnosticCorrelation.fileSizeBucket(totalWritten)}, chunks=${blockMd5s.size})",
-                metadata = mapOf(
+                meta = mapOf(
                     "bytes" to totalWritten,
                     "size_bucket" to com.example.diagnostics.DiagnosticCorrelation.fileSizeBucket(totalWritten),
                     "chunks" to blockMd5s.size,
@@ -487,29 +539,29 @@ class NonSeekableSafStager(
                 severity = com.example.diagnostics.DiagnosticSeverity.WARN,
                 category = BlackBoxCategory.FILE_OP,
                 component = "SAF_STAGING",
+                message = "SAF permission revoked during staging",
                 operation = "stage_copy",
                 outcome = com.example.diagnostics.DiagnosticOutcome.BLOCKED,
                 reasonCode = "permission_revoked",
                 transferIdRaw = keyHash,
-                errorClass = e::class.java.simpleName,
-                safeMessage = "SAF permission revoked during staging"
+                errorClass = e::class.java.simpleName
             )
             throw SecurityException("SAF permission revoked while staging ${source.displayName}", e)
         } catch (e: SourceSkipAbortedException) {
             runCatching { part.delete() }
-            BlackBoxLogger.recordSeparatedBytes(sourceRereadBytes = e.rereadBytes)
+            BlackBoxLogger.recordSeparatedBytes(sourceReread = e.rereadBytes)
             BlackBoxLogger.logStructured(
                 eventName = com.example.diagnostics.DiagnosticEventNames.SAF_STAGING_INTERRUPTED,
                 severity = com.example.diagnostics.DiagnosticSeverity.WARN,
                 category = BlackBoxCategory.FILE_OP,
                 component = "SAF_STAGING",
+                message = "SAF staging interrupted at offset=${e.offsetReachedBytes}",
                 operation = "stage_copy",
                 outcome = com.example.diagnostics.DiagnosticOutcome.PAUSED,
                 reasonCode = "budget_or_cancel",
                 transferIdRaw = keyHash,
                 durationMs = e.elapsedMs,
-                safeMessage = "SAF staging interrupted at offset=${e.offsetReachedBytes}",
-                metadata = mapOf("offset_bytes" to e.offsetReachedBytes, "elapsed_ms" to e.elapsedMs)
+                meta = mapOf("offset_bytes" to e.offsetReachedBytes, "elapsed_ms" to e.elapsedMs)
             )
             throw e
         } catch (e: SourceDocumentModifiedException) {
@@ -519,12 +571,12 @@ class NonSeekableSafStager(
                 severity = com.example.diagnostics.DiagnosticSeverity.WARN,
                 category = BlackBoxCategory.FILE_OP,
                 component = "SAF_STAGING",
+                message = "SAF source length changed while staging",
                 operation = "stage_copy",
                 outcome = com.example.diagnostics.DiagnosticOutcome.FAILURE,
                 reasonCode = "source_modified",
                 transferIdRaw = keyHash,
-                errorClass = e::class.java.simpleName,
-                safeMessage = "SAF source length changed while staging"
+                errorClass = e::class.java.simpleName
             )
             throw e
         } catch (e: Exception) {
@@ -535,12 +587,12 @@ class NonSeekableSafStager(
                 severity = com.example.diagnostics.DiagnosticSeverity.WARN,
                 category = BlackBoxCategory.FILE_OP,
                 component = "SAF_STAGING",
+                message = "SAF staging failed: ${com.example.diagnostics.DiagnosticRedactor.redact(reason)}",
                 operation = "stage_copy",
                 outcome = com.example.diagnostics.DiagnosticOutcome.FAILURE,
                 reasonCode = e::class.java.simpleName,
                 transferIdRaw = keyHash,
-                errorClass = e::class.java.simpleName,
-                safeMessage = "SAF staging failed: ${com.example.diagnostics.DiagnosticRedactor.redact(reason)}"
+                errorClass = e::class.java.simpleName
             )
             NonSeekableStagingResult.Skipped("Staging failed: $reason")
         } finally {
@@ -589,11 +641,11 @@ class NonSeekableSafStager(
                 severity = com.example.diagnostics.DiagnosticSeverity.INFO,
                 category = BlackBoxCategory.FILE_OP,
                 component = "SAF_STAGING",
+                message = "SAF staging cleanup removed=$removed retained=${retainedHashes.size}",
                 operation = "cleanup_abandoned",
                 outcome = com.example.diagnostics.DiagnosticOutcome.SUCCESS,
                 reasonCode = "abandoned_stages_removed",
-                safeMessage = "SAF staging cleanup removed=$removed retained=${retainedHashes.size}",
-                metadata = mapOf("removed" to removed, "retained" to retainedHashes.size)
+                meta = mapOf("removed" to removed, "retained" to retainedHashes.size)
             )
         }
         return removed
@@ -915,10 +967,10 @@ class SafChunkedUploadSource(
                 severity = com.example.diagnostics.DiagnosticSeverity.WARN,
                 category = BlackBoxCategory.FILE_OP,
                 component = "SAF_PROBE",
+                message = "SAF_PROBE_PERMISSION_REVOKED: SAF permission revoked during random-access probe",
                 operation = "random_access_probe",
                 outcome = com.example.diagnostics.DiagnosticOutcome.BLOCKED,
-                reasonCode = "permission_revoked",
-                safeMessage = "SAF permission revoked during random-access probe"
+                reasonCode = "permission_revoked"
             )
             throw SecurityException("Permission revoked for SAF document ${initialIdentity.displayName}")
         } catch (e: Exception) {
@@ -929,10 +981,10 @@ class SafChunkedUploadSource(
                     severity = com.example.diagnostics.DiagnosticSeverity.INFO,
                     category = BlackBoxCategory.FILE_OP,
                     component = "SAF_PROBE",
+                    message = "SAF_PROBE_NON_SEEKABLE: SAF provider reported non-seekable descriptor",
                     operation = "random_access_probe",
                     outcome = com.example.diagnostics.DiagnosticOutcome.UPDATED,
-                    reasonCode = e::class.java.simpleName,
-                    safeMessage = "SAF provider reported non-seekable descriptor"
+                    reasonCode = e::class.java.simpleName
                 )
                 return false
             }
@@ -942,11 +994,11 @@ class SafChunkedUploadSource(
                 severity = com.example.diagnostics.DiagnosticSeverity.WARN,
                 category = BlackBoxCategory.FILE_OP,
                 component = "SAF_PROBE",
+                message = "SAF_PROBE_TRANSIENT_ERROR: SAF probe transient error (not cached as non-seekable)",
                 operation = "random_access_probe",
                 outcome = com.example.diagnostics.DiagnosticOutcome.RETRY,
                 reasonCode = "transient_io_error",
-                errorClass = e::class.java.simpleName,
-                safeMessage = "SAF probe transient error (not cached as non-seekable)"
+                errorClass = e::class.java.simpleName
             )
             if (e is IOException) throw e
             throw IOException("SAF source temporarily unavailable for ${initialIdentity.displayName}: ${e.message}", e)
@@ -957,10 +1009,10 @@ class SafChunkedUploadSource(
                 severity = com.example.diagnostics.DiagnosticSeverity.INFO,
                 category = BlackBoxCategory.FILE_OP,
                 component = "SAF_PROBE",
+                message = "SAF_PROBE_NON_SEEKABLE: SAF provider returned null descriptor (non-seekable)",
                 operation = "random_access_probe",
                 outcome = com.example.diagnostics.DiagnosticOutcome.UPDATED,
-                reasonCode = "null_afd",
-                safeMessage = "SAF provider returned null descriptor (non-seekable)"
+                reasonCode = "null_afd"
             )
             return false
         }
@@ -975,10 +1027,10 @@ class SafChunkedUploadSource(
                     severity = com.example.diagnostics.DiagnosticSeverity.INFO,
                     category = BlackBoxCategory.FILE_OP,
                     component = "SAF_PROBE",
+                    message = "SAF provider supports reliable random access",
                     operation = "random_access_probe",
                     outcome = com.example.diagnostics.DiagnosticOutcome.SUCCESS,
-                    reasonCode = "channel_seek_ok",
-                    safeMessage = "SAF provider supports reliable random access"
+                    reasonCode = "channel_seek_ok"
                 )
                 true
             }
@@ -990,10 +1042,10 @@ class SafChunkedUploadSource(
                     severity = com.example.diagnostics.DiagnosticSeverity.INFO,
                     category = BlackBoxCategory.FILE_OP,
                     component = "SAF_PROBE",
+                    message = "SAF_PROBE_NON_SEEKABLE: SAF channel seek unsupported (non-seekable)",
                     operation = "random_access_probe",
                     outcome = com.example.diagnostics.DiagnosticOutcome.UPDATED,
-                    reasonCode = e::class.java.simpleName,
-                    safeMessage = "SAF channel seek unsupported (non-seekable)"
+                    reasonCode = e::class.java.simpleName
                 )
                 false
             } else {
@@ -1003,11 +1055,11 @@ class SafChunkedUploadSource(
                         severity = com.example.diagnostics.DiagnosticSeverity.WARN,
                         category = BlackBoxCategory.FILE_OP,
                         component = "SAF_PROBE",
+                        message = "SAF_PROBE_TRANSIENT_ERROR: SAF probe transient IO error (not cached)",
                         operation = "random_access_probe",
                         outcome = com.example.diagnostics.DiagnosticOutcome.RETRY,
                         reasonCode = "transient_io_error",
-                        errorClass = e::class.java.simpleName,
-                        safeMessage = "SAF probe transient IO error (not cached)"
+                        errorClass = e::class.java.simpleName
                     )
                     throw e
                 }

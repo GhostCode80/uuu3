@@ -8,6 +8,29 @@ import com.example.data.StorageQuota
 import java.io.InputStream
 import java.io.OutputStream
 
+internal fun readBoundedResponseText(resp: okhttp3.Response, maxBytes: Int = 4 * 1024 * 1024): String {
+    val body = resp.body ?: return ""
+    val declared = body.contentLength()
+    if (declared > maxBytes.toLong()) {
+        throw IllegalStateException("Response exceeded ${maxBytes / (1024 * 1024)} MB safety limit (HTTP ${resp.code})")
+    }
+    val out = java.io.ByteArrayOutputStream(minOf(declared.toInt().coerceAtLeast(1024), 64 * 1024))
+    val buf = ByteArray(16 * 1024)
+    var remaining = maxBytes
+    body.byteStream().use { input ->
+        while (remaining > 0) {
+            val read = input.read(buf, 0, minOf(buf.size, remaining))
+            if (read <= 0) break
+            out.write(buf, 0, read)
+            remaining -= read
+        }
+        if (input.read() != -1) {
+            throw IllegalStateException("Response exceeded ${maxBytes / (1024 * 1024)} MB safety limit (HTTP ${resp.code})")
+        }
+    }
+    return out.toByteArray().decodeToString()
+}
+
 interface DriveClient {
     val supportsWrite: Boolean
 

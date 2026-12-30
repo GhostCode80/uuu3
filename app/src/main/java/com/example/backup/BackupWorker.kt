@@ -72,7 +72,7 @@ class BackupWorker(
         }
         val notification = NotificationCompat.Builder(applicationContext, PROGRESS_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_torrent)
-            .setContentTitle("Galii Air Driw — Automatic Backup")
+            .setContentTitle("Water Drive Live — Automatic Backup")
             .setContentText(text)
             .setProgress(100, progressPct.coerceIn(0, 100), indeterminate)
             .setOngoing(true)

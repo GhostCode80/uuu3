@@ -1,19 +1,28 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudUpload
@@ -29,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,11 +46,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.DashboardProgressSummary
 import com.example.data.DriveEntity
 import com.example.data.DriveProtocol
@@ -134,38 +147,15 @@ fun DashboardScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Header + Turtle Mode Quick Toggle
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Galii Air Driw",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = glass.textPrimary,
-                            fontWeight = FontWeight.Bold
-                        )
-                        GlassBadge(
-                            text = "PRO",
-                            accent = glass.accentCyan
-                        )
-                    }
-                    Text(
-                        text = if (altLimitsActive) "Turtle Mode • Alt Speed Caps" else "Solar Engine • Smart Cloud Vault",
-                        color = if (altLimitsActive) glass.accentAmber else glass.textSecondary,
-                        fontSize = 12.sp
-                    )
-                }
-                TurtleModeTogglePill(
-                    active = altLimitsActive,
-                    onClick = onToggleAltMode,
-                    modifier = Modifier.testTag("dashboard_turtle_toggle")
-                )
-            }
+        // Water Drive Live Hero Banner + Turtle Mode Quick Toggle
+        item(key = "water_drive_hero_banner") {
+            WaterDriveHeroBanner(
+                altLimitsActive = altLimitsActive,
+                totalDlBps = totalDlBps,
+                totalUlBps = totalUlBps,
+                activeTorrentsCount = activeTorrents.size,
+                onToggleAltMode = onToggleAltMode
+            )
         }
 
         // Dual Torrent Engine Profile Switcher (live, zero-interruption)
@@ -658,6 +648,195 @@ private fun HeroMetricCard(
 }
 
 @Composable
+private fun WaterDriveHeroBanner(
+    altLimitsActive: Boolean,
+    totalDlBps: Long,
+    totalUlBps: Long,
+    activeTorrentsCount: Int,
+    onToggleAltMode: () -> Unit
+) {
+    val glass = LocalLiquidGlassPalette.current
+    val pulseTransition = rememberInfiniteTransition(label = "live_dot_pulse")
+    val dotAlpha by pulseTransition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1100),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "live_dot_alpha"
+    )
+    val bannerShape = RoundedCornerShape(26.dp)
+    val scrimStart = if (glass.isDark) Color(0xEC020E1D) else Color(0xEC04203B)
+    val scrimMid = if (glass.isDark) Color(0xB8041C35) else Color(0xB8062D50)
+    val scrimEnd = if (glass.isDark) Color(0x45041C35) else Color(0x45062D50)
+    val heroTextPrimary = Color(0xFFF0FAFF)
+    val heroTextSecondary = Color(0xFFB5DCF0)
+    val liveAccent = if (altLimitsActive) glass.accentAmber else Color(0xFF22D3EE)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 132.dp)
+            .clip(bannerShape)
+            .border(
+                width = 1.dp,
+                brush = Brush.linearGradient(
+                    listOf(
+                        Color(0x9922D3EE),
+                        Color(0x4D38BDF8),
+                        Color(0x552DD4BF)
+                    )
+                ),
+                shape = bannerShape
+            )
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.water_drive_hero_1798574924977),
+            contentDescription = "Water Drive Live ocean wave banner",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.matchParentSize()
+        )
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(
+                    Brush.horizontalGradient(
+                        0.0f to scrimStart,
+                        0.62f to scrimMid,
+                        1.0f to scrimEnd
+                    )
+                )
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(liveAccent.copy(alpha = 0.18f))
+                                .border(0.8.dp, liveAccent.copy(alpha = 0.65f), RoundedCornerShape(50))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(liveAccent.copy(alpha = dotAlpha))
+                            )
+                            Text(
+                                text = "LIVE",
+                                color = liveAccent,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp
+                            )
+                        }
+                        if (activeTorrentsCount > 0) {
+                            Text(
+                                text = "$activeTorrentsCount flowing",
+                                color = Color(0xFF99F6E4),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Water Drive Live",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = heroTextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (altLimitsActive) "Turtle Mode • Alt Speed Caps" else "Live Hydro Engine • Cloud Sync",
+                        color = if (altLimitsActive) Color(0xFFFDE68A) else heroTextSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                TurtleModeTogglePill(
+                    active = altLimitsActive,
+                    onClick = onToggleAltMode,
+                    modifier = Modifier.testTag("dashboard_turtle_toggle")
+                )
+            }
+
+            // Compact live flow speed chips
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                HeroSpeedChip(
+                    icon = Icons.Outlined.Download,
+                    label = "${formatBytes(totalDlBps)}/s",
+                    accent = Color(0xFF22D3EE)
+                )
+                HeroSpeedChip(
+                    icon = Icons.Outlined.Upload,
+                    label = "${formatBytes(totalUlBps)}/s",
+                    accent = Color(0xFF2DD4BF)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroSpeedChip(
+    icon: ImageVector,
+    label: String,
+    accent: Color
+) {
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier = Modifier
+            .clip(shape)
+            .background(Color(0x8A03182D))
+            .border(0.8.dp, accent.copy(alpha = 0.45f), shape)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = accent,
+            modifier = Modifier.size(14.dp)
+        )
+        Text(
+            text = label,
+            color = Color(0xFFECF8FF),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
 fun TurtleModeTogglePill(
     active: Boolean,
     onClick: () -> Unit,
@@ -665,18 +844,18 @@ fun TurtleModeTogglePill(
 ) {
     val glass = LocalLiquidGlassPalette.current
     val shape = RoundedCornerShape(50)
-    val accent = if (active) glass.accentAmber else glass.accentEmerald
+    val accent = if (active) glass.accentAmber else Color(0xFF2DD4BF)
     Row(
         modifier = modifier
             .minimumInteractiveComponentSize()
             .clip(shape)
             .background(
                 Brush.linearGradient(
-                    listOf(accent.copy(alpha = if (glass.isDark) 0.24f else 0.16f), accent.copy(alpha = if (glass.isDark) 0.10f else 0.08f))
+                    listOf(Color(0xAA041E36), accent.copy(alpha = 0.24f))
                 ),
                 shape
             )
-            .border(1.dp, accent.copy(alpha = 0.50f), shape)
+            .border(1.dp, accent.copy(alpha = 0.60f), shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -685,7 +864,7 @@ fun TurtleModeTogglePill(
         Spacer(Modifier.width(6.dp))
         Text(
             text = if (active) "Alt Limits" else "Global",
-            color = accent,
+            color = Color(0xFFECF8FF),
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold
         )

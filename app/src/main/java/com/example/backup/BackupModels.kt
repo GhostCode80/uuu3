@@ -61,7 +61,7 @@ data class BackupRunState(
 
 data class BackupManifest(
     val formatVersion: Int = CURRENT_FORMAT_VERSION,
-    val appName: String = "Galii Air Driw",
+    val appName: String = "Water Drive Live",
     val appVersion: String = "1.0",
     val schemaVersion: Int = 10,
     val createdAtMs: Long = System.currentTimeMillis(),

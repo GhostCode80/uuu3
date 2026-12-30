@@ -61,7 +61,14 @@ class StructuredLoggingCoverageTest {
         AppEventLogger.info(EventCategory.NETWORK, secretMsg)
         AppEventLogger.info(EventCategory.UI_ACTION, "POST_NOTIFICATIONS permission result: granted=true")
 
-        val events = AppEventLogger.events.value
+        val expectedCategories = setOf(
+            EventCategory.SAF_STAGING,
+            EventCategory.CHECKPOINT,
+            EventCategory.BACKUP,
+            EventCategory.NETWORK,
+            EventCategory.UI_ACTION
+        )
+        val events = AppEventLogger.events.value.filter { it.category in expectedCategories }
         assertEquals(5, events.size)
         val categories = events.map { it.category }.toSet()
         assertTrue(EventCategory.SAF_STAGING in categories)

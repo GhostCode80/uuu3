@@ -280,7 +280,8 @@ class AutoUploadWorker(
                             fileRowId = cpKey,
                             fileName = name,
                             maxSlotsOverride = effectiveMax,
-                            nowMs = nowMs
+                            nowMs = nowMs,
+                            ownerId = lockOwner
                         )
                     ) {
                         needsRetry = true
@@ -295,11 +296,11 @@ class AutoUploadWorker(
                             leaseDurationMs = LEASE_DURATION_MS
                         )
                     } catch (e: Throwable) {
-                        UploadScheduler.release(cpKey)
+                        UploadScheduler.release(cpKey, ownerId = lockOwner)
                         throw e
                     }
                     if (fencingToken == null) {
-                        UploadScheduler.release(cpKey)
+                        UploadScheduler.release(cpKey, ownerId = lockOwner)
                         // Another active worker owns this logical file/session
                         continue
                     }
@@ -799,7 +800,7 @@ class AutoUploadWorker(
                         runCatching {
                             transferDao.releaseLockWithFence(transferId, lockOwner, fencingToken)
                         }
-                        UploadScheduler.release(cpKey)
+                        UploadScheduler.release(cpKey, ownerId = lockOwner)
                     }
 
                     if (fileYielded) {

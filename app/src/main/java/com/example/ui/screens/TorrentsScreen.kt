@@ -233,6 +233,8 @@ fun TorrentsScreen(
     dashboardProgress: DashboardProgressSummary = DashboardProgressSummary(),
     hasRecoveryAlert: Boolean = false,
     onOpenNotifications: () -> Unit = {},
+    autoSyncState: com.example.workers.AutoSyncState = com.example.workers.AutoSyncState(),
+    onSyncNow: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -340,16 +342,26 @@ fun TorrentsScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                IconButton(
-                    onClick = onOpenNotifications,
-                    modifier = Modifier.testTag("downloads_notifications_button")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    if (hasRecoveryAlert) {
-                        BadgedBox(badge = { Badge(containerColor = AirAmber) }) {
+                    com.example.ui.components.SyncNowPillButton(
+                        syncState = autoSyncState,
+                        onClick = onSyncNow,
+                        testTag = "downloads_sync_now_button"
+                    )
+                    IconButton(
+                        onClick = onOpenNotifications,
+                        modifier = Modifier.testTag("downloads_notifications_button")
+                    ) {
+                        if (hasRecoveryAlert) {
+                            BadgedBox(badge = { Badge(containerColor = AirAmber) }) {
+                                Icon(Icons.Filled.Notifications, contentDescription = "Notifications", tint = glass.textPrimary)
+                            }
+                        } else {
                             Icon(Icons.Filled.Notifications, contentDescription = "Notifications", tint = glass.textPrimary)
                         }
-                    } else {
-                        Icon(Icons.Filled.Notifications, contentDescription = "Notifications", tint = glass.textPrimary)
                     }
                 }
             }

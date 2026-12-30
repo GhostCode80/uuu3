@@ -400,7 +400,7 @@ private fun DrivesHeroCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Galii Air Driw",
+                        text = "Water Drive Live",
                         style = MaterialTheme.typography.headlineSmall,
                         color = Color.White
                     )

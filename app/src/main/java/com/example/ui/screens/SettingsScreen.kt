@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material3.AlertDialog
@@ -238,6 +239,8 @@ fun SettingsScreen(
     onConsumeInitialCategory: () -> Unit = {},
     onOpenCloudDrives: () -> Unit = {},
     onOpenNotifications: () -> Unit = {},
+    onOpenStorageMonitor: () -> Unit = {},
+    onAutoSyncIntervalChange: (Int) -> Unit = {},
     onAnimationsEnabledChange: (Boolean) -> Unit = {},
     onNotificationPrefsChange: (downloads: Boolean, uploads: Boolean, storageWarnings: Boolean, recovery: Boolean) -> Unit = { _, _, _, _ -> },
     modifier: Modifier = Modifier
@@ -309,7 +312,9 @@ fun SettingsScreen(
                 activeEngineProfile = activeEngineProfile,
                 sandboxStorageSnapshot = sandboxStorageSnapshot,
                 onSelectCategory = { activeCategory = it },
-                onOpenNotifications = onOpenNotifications
+                onOpenNotifications = onOpenNotifications,
+                onOpenDiagnosticsHub = onOpenBlackBoxLogs,
+                onOpenStorageMonitor = onOpenStorageMonitor
             )
         } else {
             val category = activeCategory!!
@@ -409,6 +414,7 @@ fun SettingsScreen(
                             onOpenCloudDrives = onOpenCloudDrives,
                             onMaxConcurrentUploadsChange = onMaxConcurrentUploadsChange,
                             onUploadBandwidthLimitChange = onUploadBandwidthLimitChange,
+                            onAutoSyncIntervalChange = onAutoSyncIntervalChange,
                             onUplinkGuardChange = onUplinkGuardChange,
                             onAutoReplaceIncompleteChange = onAutoReplaceIncompleteChange,
                             onAutoVerifyIdenticalChange = onAutoVerifyIdenticalChange,
@@ -474,7 +480,9 @@ private fun SettingsHubView(
     activeEngineProfile: TorrentEngineProfile,
     sandboxStorageSnapshot: SandboxStorageSnapshot?,
     onSelectCategory: (SettingsCategory) -> Unit,
-    onOpenNotifications: () -> Unit
+    onOpenNotifications: () -> Unit,
+    onOpenDiagnosticsHub: () -> Unit,
+    onOpenStorageMonitor: () -> Unit
 ) {
     val glass = LocalLiquidGlassPalette.current
     val enabledNotifs = listOf(
@@ -515,7 +523,7 @@ private fun SettingsHubView(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Galii Air Driw configuration & preferences",
+                            text = "Water Drive Live configuration & preferences",
                             style = MaterialTheme.typography.bodySmall,
                             color = glass.textSecondary
                         )
@@ -574,6 +582,82 @@ private fun SettingsHubView(
                     preview = preview,
                     onClick = { onSelectCategory(cat) }
                 )
+            }
+        }
+
+        item(key = "diagnostics_hub_shortcut") {
+            LiquidGlassCard(
+                accentGlow = glass.accentViolet.copy(alpha = 0.5f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenDiagnosticsHub)
+                    .testTag("settings_diagnostics_hub_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    GlassIconSquircle(Icons.Filled.Terminal, glass.accentViolet, size = 40.dp, iconSize = 20.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Diagnostics & Event Logs",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = glass.textPrimary
+                        )
+                        Text(
+                            text = "View live black-box event logs, memory/throttling status, and export logs",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = glass.textSecondary
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = glass.textSecondary
+                    )
+                }
+            }
+        }
+
+        item(key = "storage_monitor_shortcut") {
+            LiquidGlassCard(
+                accentGlow = glass.accentCyan.copy(alpha = 0.4f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenStorageMonitor)
+                    .testTag("settings_storage_monitor_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    GlassIconSquircle(Icons.Filled.Storage, glass.accentCyan, size = 40.dp, iconSize = 20.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Sandbox Storage Monitor",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = glass.textPrimary
+                        )
+                        Text(
+                            text = "$allocLabel • inspect sandbox usage & staging budget",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = glass.textSecondary
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = glass.textSecondary
+                    )
+                }
             }
         }
 
@@ -1155,6 +1239,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.cloudUploadContent(
     onOpenCloudDrives: () -> Unit,
     onMaxConcurrentUploadsChange: (Int) -> Unit,
     onUploadBandwidthLimitChange: (Int) -> Unit,
+    onAutoSyncIntervalChange: (Int) -> Unit,
     onUplinkGuardChange: (Boolean) -> Unit,
     onAutoReplaceIncompleteChange: (Boolean) -> Unit,
     onAutoVerifyIdenticalChange: (Boolean) -> Unit,
@@ -1193,6 +1278,42 @@ private fun androidx.compose.foundation.lazy.LazyListScope.cloudUploadContent(
                     modifier = Modifier.testTag("open_cloud_drives_shortcut")
                 ) {
                     Text("Open")
+                }
+            }
+        }
+    }
+
+    item(key = "auto_sync_interval_card") {
+        Card(
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Auto-Sync Interval", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text(
+                    text = "Automatically catch up completed downloads, verify remote files, recover stranded partials, and refresh cloud folders.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        0 to "Off (Manual)",
+                        30 to "30s",
+                        60 to "1 min",
+                        300 to "5 min"
+                    ).forEach { (sec, label) ->
+                        FilterChip(
+                            selected = prefs.autoSyncIntervalSeconds == sec,
+                            onClick = { onAutoSyncIntervalChange(sec) },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("auto_sync_chip_$sec")
+                        )
+                    }
                 }
             }
         }
@@ -1422,7 +1543,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.cloudUploadContent(
                 HorizontalDivider()
                 SettingSwitchRow(
                     title = "Auto-mount on startup",
-                    subtitle = "Reconnect saved drives when Galii Air Driw opens",
+                    subtitle = "Reconnect saved drives when Water Drive Live opens",
                     checked = prefs.autoMountOnStartup,
                     topic = HelpTopic.AUTO_MOUNT,
                     onCheckedChange = onAutoMountChange

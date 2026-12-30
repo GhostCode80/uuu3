@@ -2,7 +2,13 @@ package com.example.ui.components
 
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,6 +35,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -52,8 +59,12 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import kotlin.math.PI
+import kotlin.math.sin
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,12 +76,9 @@ import com.example.data.FileLifecycleStage
 import com.example.ui.theme.LocalLiquidGlassPalette
 
 /**
- * Dual-theme Liquid Glass ambient backdrop:
- * - Deep navy + luminous cyan/indigo orbs in Dark mode.
- * - Pearl-ice + soft sky/aqua/indigo orbs in Light mode.
- * Uses hardware RenderEffect blur (Modifier.blur) on the decorative orb layer on
- * Android 12+ (API 31+) while never blurring foreground text/icons, falling back
- * to smooth translucent radial gradients on API 24–30.
+ * Live Water Drive Live ocean backdrop:
+ * - Deep abyssal ocean gradient with glowing aquatic orbs (blurred on API 31+).
+ * - Two calm, GPU-light animated translucent wave ribbons drifting across the viewport.
  */
 @Composable
 fun AmbientMeshBackground(
@@ -85,51 +93,167 @@ fun AmbientMeshBackground(
     val orbLayerMod = if (supportsBlur) {
         Modifier
             .fillMaxSize()
-            .blur(radius = 56.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+            .blur(radius = 58.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
     } else {
         Modifier.fillMaxSize()
     }
+
+    val waveTransition = rememberInfiniteTransition(label = "water_live_backdrop")
+    val wavePhase by waveTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 14000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "wave_phase"
+    )
+    val causticShift by waveTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 18000, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "caustic_shift"
+    )
+
+    val wavePathPrimary = remember { Path() }
+    val wavePathSecondary = remember { Path() }
+    val waveCrestPath = remember { Path() }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(baseBrush)
     ) {
+        // Soft bioluminescent ocean depth orbs
         Box(
             modifier = orbLayerMod.drawBehind {
                 val w = size.width
                 val h = size.height
-                val a1 = if (glass.isDark) 0.30f else 0.24f
-                val a2 = if (glass.isDark) 0.24f else 0.20f
-                val a3 = if (glass.isDark) 0.22f else 0.16f
+                val a1 = if (glass.isDark) 0.34f else 0.26f
+                val a2 = if (glass.isDark) 0.28f else 0.20f
+                val a3 = if (glass.isDark) 0.26f else 0.18f
+                val drift = causticShift * 0.08f
+                val c1 = Offset(w * (0.14f + drift), h * (0.08f + drift * 0.5f))
+                val c2 = Offset(w * (0.90f - drift), h * (0.30f + drift * 0.4f))
+                val c3 = Offset(w * (0.35f + drift * 0.6f), h * 0.88f)
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(glass.orbPrimary.copy(alpha = a1), Color.Transparent),
-                        center = Offset(w * 0.15f, h * 0.10f),
-                        radius = w * 0.80f
+                        center = c1,
+                        radius = w * 0.84f
                     ),
-                    center = Offset(w * 0.15f, h * 0.10f),
-                    radius = w * 0.80f
+                    center = c1,
+                    radius = w * 0.84f
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(glass.orbSecondary.copy(alpha = a2), Color.Transparent),
-                        center = Offset(w * 0.90f, h * 0.32f),
-                        radius = w * 0.78f
+                        center = c2,
+                        radius = w * 0.80f
                     ),
-                    center = Offset(w * 0.90f, h * 0.32f),
-                    radius = w * 0.78f
+                    center = c2,
+                    radius = w * 0.80f
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(glass.orbTertiary.copy(alpha = a3), Color.Transparent),
-                        center = Offset(w * 0.32f, h * 0.86f),
-                        radius = w * 0.88f
+                        center = c3,
+                        radius = w * 0.92f
                     ),
-                    center = Offset(w * 0.32f, h * 0.86f),
-                    radius = w * 0.88f
+                    center = c3,
+                    radius = w * 0.92f
                 )
             }
+        )
+
+        // Subtle live layered water-wave ribbons
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val w = size.width
+                    val h = size.height
+                    if (w <= 0f || h <= 0f) return@drawBehind
+                    val steps = 20
+                    val stepX = w / steps
+
+                    // Upper translucent horizon swell
+                    val yBase1 = h * 0.22f
+                    val amp1 = h * 0.018f
+                    wavePathPrimary.reset()
+                    waveCrestPath.reset()
+                    for (i in 0..steps) {
+                        val x = i * stepX
+                        val angle = (x / w) * (2.0 * PI).toFloat() + wavePhase
+                        val y = yBase1 + sin(angle) * amp1 + sin(angle * 0.5f + 1.2f) * (amp1 * 0.5f)
+                        if (i == 0) {
+                            wavePathPrimary.moveTo(x, y)
+                            waveCrestPath.moveTo(x, y)
+                        } else {
+                            wavePathPrimary.lineTo(x, y)
+                            waveCrestPath.lineTo(x, y)
+                        }
+                    }
+                    wavePathPrimary.lineTo(w, h)
+                    wavePathPrimary.lineTo(0f, h)
+                    wavePathPrimary.close()
+                    drawPath(
+                        path = wavePathPrimary,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                glass.accentCyan.copy(alpha = if (glass.isDark) 0.045f else 0.055f),
+                                Color.Transparent
+                            ),
+                            startY = yBase1 - amp1,
+                            endY = yBase1 + h * 0.26f
+                        )
+                    )
+                    drawPath(
+                        path = waveCrestPath,
+                        color = glass.accentCyan.copy(alpha = if (glass.isDark) 0.11f else 0.14f),
+                        style = Stroke(width = 1.5f)
+                    )
+
+                    // Lower ocean current wave
+                    val yBase2 = h * 0.78f
+                    val amp2 = h * 0.022f
+                    wavePathSecondary.reset()
+                    waveCrestPath.reset()
+                    for (i in 0..steps) {
+                        val x = i * stepX
+                        val angle = (x / w) * (2.0 * PI).toFloat() * 1.15f - wavePhase * 1.0f + 0.8f
+                        val y = yBase2 + sin(angle) * amp2
+                        if (i == 0) {
+                            wavePathSecondary.moveTo(x, y)
+                            waveCrestPath.moveTo(x, y)
+                        } else {
+                            wavePathSecondary.lineTo(x, y)
+                            waveCrestPath.lineTo(x, y)
+                        }
+                    }
+                    wavePathSecondary.lineTo(w, h)
+                    wavePathSecondary.lineTo(0f, h)
+                    wavePathSecondary.close()
+                    drawPath(
+                        path = wavePathSecondary,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                glass.accentEmerald.copy(alpha = if (glass.isDark) 0.07f else 0.08f),
+                                glass.accentSky.copy(alpha = if (glass.isDark) 0.04f else 0.05f)
+                            ),
+                            startY = yBase2 - amp2,
+                            endY = h
+                        )
+                    )
+                    drawPath(
+                        path = waveCrestPath,
+                        color = glass.accentSky.copy(alpha = if (glass.isDark) 0.14f else 0.16f),
+                        style = Stroke(width = 1.6f)
+                    )
+                }
         )
         content()
     }
@@ -168,7 +292,7 @@ fun GlassScaffold(
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 22.dp,
+    cornerRadius: Dp = 24.dp,
     tintAlpha: Float? = null,
     accentGlow: Color? = null,
     onClick: (() -> Unit)? = null,
@@ -186,15 +310,15 @@ fun GlassCard(
 
 /**
  * Reusable Liquid Glass frosted container:
- * - Translucent navy (dark) or pearl-white (light) tint
- * - 1.dp luminous cyan/white specular gradient border
+ * - Translucent ocean-sapphire (dark) or crystal-white (light) tint
+ * - 1.dp luminous glacial aqua specular gradient border
  * - Subtle inner top-edge sheen highlight & optional accent corner glow
  */
 @Composable
 fun LiquidGlassCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 22.dp,
-    tintAlpha: Float = 0.64f,
+    cornerRadius: Dp = 24.dp,
+    tintAlpha: Float = 0.62f,
     accentGlow: Color? = null,
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
@@ -503,8 +627,8 @@ data class GlassDockItem(
 )
 
 /**
- * Floating centered Liquid Glass Capsule Bottom Dock.
- * Hovers 12.dp above the navigation inset with 16.dp horizontal margin so content scrolls underneath.
+ * Floating Water Drive Live Wave Bar bottom dock.
+ * Distinct rounded-rectangle glass tray with aqua hairline border and glowing active dot.
  */
 @Composable
 fun LiquidGlassCapsuleDock(
@@ -514,30 +638,30 @@ fun LiquidGlassCapsuleDock(
     modifier: Modifier = Modifier
 ) {
     val glass = LocalLiquidGlassPalette.current
-    val dockShape = RoundedCornerShape(50)
+    val dockShape = RoundedCornerShape(26.dp)
     Box(
         modifier = modifier
             .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
         Box(
             modifier = Modifier
-                .widthIn(max = 560.dp)
+                .widthIn(max = 580.dp)
                 .fillMaxWidth()
                 .clip(dockShape)
                 .background(glass.dockBackground, dockShape)
                 .background(
                     Brush.verticalGradient(
-                        listOf(glass.sheenTop, Color.Transparent)
+                        listOf(glass.sheenTop.copy(alpha = if (glass.isDark) 0.16f else 0.55f), Color.Transparent)
                     ),
                     dockShape
                 )
                 .border(
                     width = 1.dp,
-                    brush = Brush.linearGradient(
-                        listOf(glass.borderTop, glass.borderMid, glass.borderBottom)
+                    brush = Brush.horizontalGradient(
+                        listOf(glass.borderTop, glass.accentEmerald.copy(alpha = 0.45f), glass.borderMid)
                     ),
                     shape = dockShape
                 )
@@ -551,16 +675,16 @@ fun LiquidGlassCapsuleDock(
                 items.forEachIndexed { idx, item ->
                     val selected = idx == selectedIndex
                     val pillColor by animateColorAsState(
-                        targetValue = if (selected) glass.accentCyan.copy(alpha = if (glass.isDark) 0.24f else 0.16f) else Color.Transparent,
+                        targetValue = if (selected) glass.accentCyan.copy(alpha = if (glass.isDark) 0.20f else 0.14f) else Color.Transparent,
                         animationSpec = spring(),
                         label = "dock_pill"
                     )
                     val tint by animateColorAsState(
-                        targetValue = if (selected) (if (glass.isDark) glass.textPrimary else glass.accentCyan) else glass.textSecondary,
+                        targetValue = if (selected) glass.accentCyan else glass.textSecondary,
                         animationSpec = spring(),
                         label = "dock_tint"
                     )
-                    val itemShape = RoundedCornerShape(50)
+                    val itemShape = RoundedCornerShape(20.dp)
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -572,7 +696,7 @@ fun LiquidGlassCapsuleDock(
                                     Modifier.border(
                                         0.9.dp,
                                         Brush.linearGradient(
-                                            listOf(glass.accentCyan.copy(alpha = 0.72f), glass.accentSky.copy(alpha = 0.35f))
+                                            listOf(glass.accentCyan.copy(alpha = 0.72f), glass.accentEmerald.copy(alpha = 0.36f))
                                         ),
                                         itemShape
                                     )
@@ -583,7 +707,7 @@ fun LiquidGlassCapsuleDock(
                                 indication = ripple(color = glass.accentCyan, bounded = true),
                                 onClick = { onSelect(idx) }
                             )
-                            .padding(vertical = 7.dp, horizontal = 2.dp)
+                            .padding(vertical = 6.dp, horizontal = 2.dp)
                             .testTag(item.testTag),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
@@ -623,9 +747,19 @@ fun LiquidGlassCapsuleDock(
                             text = item.label,
                             color = tint,
                             fontSize = 10.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(width = if (selected) 16.dp else 0.dp, height = 2.5.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (selected) Brush.horizontalGradient(listOf(glass.accentCyan, glass.accentEmerald))
+                                    else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                                )
                         )
                     }
                 }

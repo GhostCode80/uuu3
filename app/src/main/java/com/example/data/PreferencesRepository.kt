@@ -142,6 +142,7 @@ class PreferencesRepository(private val context: Context) {
         val DIAG_LOGGING_ENABLED = booleanPreferencesKey("diag_logging_enabled")
         val DIAG_DETAIL_LEVEL = stringPreferencesKey("diag_detail_level")
         val DIAG_MAX_STORAGE_MB = intPreferencesKey("diag_max_storage_mb")
+        val AUTO_SYNC_INTERVAL_SEC = intPreferencesKey("auto_sync_interval_sec")
     }
 
     val preferences: Flow<AppPreferences> = context.airMountPrefs.data.map { prefs ->
@@ -231,7 +232,7 @@ class PreferencesRepository(private val context: Context) {
             rateLimitIpOverhead = prefs[Keys.RATE_LIMIT_IP_OVERHEAD] ?: false,
             rateLimitLan = prefs[Keys.RATE_LIMIT_LAN] ?: false,
             peerProtocol = prefs[Keys.PEER_PROTOCOL] ?: "TCP_AND_UTP",
-            listenPort = (prefs[Keys.LISTEN_PORT] ?: 64118).coerceIn(1024, 65535),
+            listenPort = (prefs[Keys.LISTEN_PORT] ?: 64219).coerceIn(1024, 65535),
             useUpnpNatPmp = prefs[Keys.USE_UPNP_NATPMP] ?: true,
             maxGlobalConnectionsEnabled = prefs[Keys.MAX_GLOBAL_CONN_ENABLED] ?: true,
             maxGlobalConnections = (prefs[Keys.MAX_GLOBAL_CONN] ?: 120).coerceIn(10, 2000),
@@ -263,7 +264,7 @@ class PreferencesRepository(private val context: Context) {
             autoBackupEncrypt = prefs[Keys.AUTO_BACKUP_ENCRYPT] ?: false,
             autoBackupDestinationUri = prefs[Keys.AUTO_BACKUP_DEST_URI] ?: "",
             autoBackupCloudDriveId = prefs[Keys.AUTO_BACKUP_CLOUD_DRIVE_ID] ?: "",
-            autoBackupCloudFolderPath = prefs[Keys.AUTO_BACKUP_CLOUD_FOLDER] ?: "/Backups/GaliiAirDriw",
+            autoBackupCloudFolderPath = prefs[Keys.AUTO_BACKUP_CLOUD_FOLDER] ?: "/Backups/WaterDriveLive",
             lastBackupTimestampMs = prefs[Keys.LAST_BACKUP_TS_MS] ?: 0L,
             lastBackupSizeBytes = prefs[Keys.LAST_BACKUP_SIZE_BYTES] ?: 0L,
             lastBackupStatus = prefs[Keys.LAST_BACKUP_STATUS] ?: "",
@@ -277,7 +278,10 @@ class PreferencesRepository(private val context: Context) {
             lastRestoreResult = prefs[Keys.LAST_RESTORE_RESULT] ?: "",
             diagLoggingEnabled = prefs[Keys.DIAG_LOGGING_ENABLED] ?: true,
             diagDetailLevel = prefs[Keys.DIAG_DETAIL_LEVEL] ?: "INFO",
-            diagMaxStorageMb = (prefs[Keys.DIAG_MAX_STORAGE_MB] ?: 15).coerceIn(15, 50)
+            diagMaxStorageMb = (prefs[Keys.DIAG_MAX_STORAGE_MB] ?: 15).coerceIn(15, 50),
+            autoSyncIntervalSeconds = (prefs[Keys.AUTO_SYNC_INTERVAL_SEC] ?: 60).let {
+                if (it in setOf(0, 30, 60, 300)) it else 60
+            }
         )
     }
 
@@ -686,7 +690,7 @@ class PreferencesRepository(private val context: Context) {
                 it[Keys.AUTO_BACKUP_CLOUD_DRIVE_ID] = cloudDriveId
             }
             if (cloudFolderPath != null) {
-                it[Keys.AUTO_BACKUP_CLOUD_FOLDER] = cloudFolderPath.trim().ifBlank { "/Backups/GaliiAirDriw" }
+                it[Keys.AUTO_BACKUP_CLOUD_FOLDER] = cloudFolderPath.trim().ifBlank { "/Backups/WaterDriveLive" }
             }
         }
     }
@@ -777,6 +781,13 @@ class PreferencesRepository(private val context: Context) {
         }
         context.airMountPrefs.edit {
             it[Keys.DIAG_MAX_STORAGE_MB] = normalized
+        }
+    }
+
+    suspend fun setAutoSyncIntervalSeconds(seconds: Int) {
+        val allowed = if (seconds in setOf(0, 30, 60, 300)) seconds else 60
+        context.airMountPrefs.edit {
+            it[Keys.AUTO_SYNC_INTERVAL_SEC] = allowed
         }
     }
 }

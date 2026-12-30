@@ -77,7 +77,7 @@ class S3CloudProvider(
         val req = Request.Builder().url(url).withS3Auth().get().build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("S3 list failed (${resp.code}): ${resp.message}")
-            parseS3Xml(resp.body?.string().orEmpty(), prefix, path)
+            parseS3Xml(readBoundedResponseText(resp), prefix, path)
         }
     }
 

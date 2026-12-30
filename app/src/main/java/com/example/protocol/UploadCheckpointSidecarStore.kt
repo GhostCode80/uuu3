@@ -358,11 +358,11 @@ class UploadCheckpointSidecarStore(
                         severity = com.example.diagnostics.DiagnosticSeverity.WARN,
                         category = BlackBoxCategory.FILE_OP,
                         component = "SIDECAR",
+                        message = "Cleaned orphaned checkpoint sidecar (no matching Room checkpoint)",
                         operation = "reconcile",
                         outcome = com.example.diagnostics.DiagnosticOutcome.RECOVERED,
                         reasonCode = "orphaned_sidecar_cleaned",
-                        transferIdRaw = fileRowId,
-                        safeMessage = "Cleaned orphaned checkpoint sidecar (no matching Room checkpoint)"
+                        transferIdRaw = fileRowId
                     )
                     return SidecarReconcileResult(
                         status = SidecarReconcileStatus.ORPHANED_SIDECAR_CLEANED,
@@ -394,12 +394,12 @@ class UploadCheckpointSidecarStore(
                                 severity = com.example.diagnostics.DiagnosticSeverity.INFO,
                                 category = BlackBoxCategory.FILE_OP,
                                 component = "SIDECAR",
+                                message = "Rolled forward pending checkpoint sidecar gen=${pendingMeta.generation}",
                                 operation = "reconcile",
                                 outcome = com.example.diagnostics.DiagnosticOutcome.RECOVERED,
                                 reasonCode = "pending_matched_room",
                                 transferIdRaw = fileRowId,
-                                safeMessage = "Rolled forward pending checkpoint sidecar gen=${pendingMeta.generation}",
-                                metadata = mapOf("generation" to pendingMeta.generation)
+                                meta = mapOf("generation" to pendingMeta.generation)
                             )
                             return SidecarReconcileResult(
                                 status = SidecarReconcileStatus.ROLLED_FORWARD_PENDING,
@@ -420,12 +420,12 @@ class UploadCheckpointSidecarStore(
                             severity = com.example.diagnostics.DiagnosticSeverity.WARN,
                             category = BlackBoxCategory.FILE_OP,
                             component = "SIDECAR",
+                            message = "Rolled back incomplete pending sidecar gen=${pendingMeta.generation}, kept gen=${committed.generation}",
                             operation = "reconcile",
                             outcome = com.example.diagnostics.DiagnosticOutcome.RECOVERED,
                             reasonCode = "incomplete_pending_discarded",
                             transferIdRaw = fileRowId,
-                            safeMessage = "Rolled back incomplete pending sidecar gen=${pendingMeta.generation}, kept gen=${committed.generation}",
-                            metadata = mapOf("discarded_gen" to pendingMeta.generation, "kept_gen" to committed.generation)
+                            meta = mapOf("discarded_gen" to pendingMeta.generation, "kept_gen" to committed.generation)
                         )
                         return SidecarReconcileResult(
                             status = SidecarReconcileStatus.ROLLED_BACK_PENDING,
@@ -450,12 +450,12 @@ class UploadCheckpointSidecarStore(
                         severity = com.example.diagnostics.DiagnosticSeverity.WARN,
                         category = BlackBoxCategory.FILE_OP,
                         component = "SIDECAR",
+                        message = "Recovered previous committed sidecar gen=${prevFallback.generation} after primary corruption",
                         operation = "reconcile",
                         outcome = com.example.diagnostics.DiagnosticOutcome.RECOVERED,
                         reasonCode = "prev_fallback_after_corrupt_primary",
                         transferIdRaw = fileRowId,
-                        safeMessage = "Recovered previous committed sidecar gen=${prevFallback.generation} after primary corruption",
-                        metadata = mapOf("kept_gen" to prevFallback.generation)
+                        meta = mapOf("kept_gen" to prevFallback.generation)
                     )
                     return SidecarReconcileResult(
                         status = SidecarReconcileStatus.ROLLED_BACK_PENDING,

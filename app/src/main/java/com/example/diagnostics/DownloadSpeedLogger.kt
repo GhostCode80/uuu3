@@ -194,7 +194,7 @@ object DownloadSpeedLogger {
 
     fun formatForExport(): String = buildString {
         val s = _summary.value
-        appendLine("Galii Air Driw Download & Speed Log")
+        appendLine("Water Drive Live Download & Speed Log")
         appendLine("Peak DL: ${SpeedLogEntry.formatSpeed(s.peakDlBps)}${if (s.peakDlTorrent.isNotBlank()) " (${s.peakDlTorrent})" else ""}")
         appendLine("Peak UL: ${SpeedLogEntry.formatSpeed(s.peakUlBps)}")
         appendLine("Avg DL: ${SpeedLogEntry.formatSpeed(s.avgDlBps)} | Avg UL: ${SpeedLogEntry.formatSpeed(s.avgUlBps)} | Samples: ${s.sampleCount}")

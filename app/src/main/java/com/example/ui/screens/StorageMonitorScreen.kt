@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PauseCircle
@@ -77,8 +79,12 @@ fun StorageMonitorScreen(
     safStagingSnapshot: com.example.protocol.StagingCapacitySnapshot = com.example.protocol.StagingCapacitySnapshot(),
     onOpenStorageSettings: () -> Unit,
     onOpenNotifications: () -> Unit,
+    onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    if (onBack != null) {
+        BackHandler(onBack = onBack)
+    }
     val glass = LocalLiquidGlassPalette.current
     val events by AppEventLogger.events.collectAsStateWithLifecycle()
 
@@ -131,10 +137,23 @@ fun StorageMonitorScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        GlassIconSquircle(Icons.Filled.Storage, glass.accentCyan, size = 44.dp, iconSize = 22.dp)
+                        if (onBack != null) {
+                            IconButton(
+                                onClick = onBack,
+                                modifier = Modifier.testTag("storage_monitor_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back to Settings",
+                                    tint = glass.textPrimary
+                                )
+                            }
+                        } else {
+                            GlassIconSquircle(Icons.Filled.Storage, glass.accentCyan, size = 44.dp, iconSize = 22.dp)
+                        }
                         Column {
                             Text(
                                 text = "Storage Monitor",

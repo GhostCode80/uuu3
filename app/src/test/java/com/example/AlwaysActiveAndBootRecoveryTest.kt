@@ -26,9 +26,9 @@ class AlwaysActiveAndBootRecoveryTest {
     @Test
     fun brandingAndIdentity_configuredAsSeparateGaliiAirDriwApp() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
-        assertEquals("Galii Air Driw", ctx.getString(R.string.app_name))
-        assertEquals("Galii Air Driw Storage", ctx.getString(R.string.provider_label))
-        assertEquals("com.aistudio.galiiairdriw.kqxmvz", BuildConfig.APPLICATION_ID)
+        assertEquals("Water Drive Live", ctx.getString(R.string.app_name))
+        assertEquals("Water Drive Live Storage", ctx.getString(R.string.provider_label))
+        assertEquals("com.aistudio.waterdrivelive.qvxnrt", BuildConfig.APPLICATION_ID)
     }
 
     @Test
@@ -232,7 +232,7 @@ class AlwaysActiveAndBootRecoveryTest {
         receiver.onReceive(ctx, Intent(Intent.ACTION_MY_PACKAGE_REPLACED))
         receiver.onReceive(ctx, Intent("android.intent.action.UNSUPPORTED_TEST"))
 
-        BootRecoveryPolicy.postTapToResumeNotification(ctx, "Galii Air Driw", "Tap to resume")
+        BootRecoveryPolicy.postTapToResumeNotification(ctx, "Water Drive Live", "Tap to resume")
         BootRecoveryPolicy.clearTapToResumeNotification(ctx)
     }
 }

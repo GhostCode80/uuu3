@@ -69,9 +69,9 @@ import com.example.ui.components.GlassDockItem
 import com.example.ui.components.LiquidGlassCapsuleDock
 import com.example.ui.screens.AddEditDriveSheet
 import com.example.ui.screens.CloudHubScreen
-import com.example.ui.screens.CloudSection
 import com.example.ui.screens.ConnectionSettingsDialog
 import com.example.ui.screens.DiagnosticsHubScreen
+import com.example.ui.screens.DrivesScreen
 import com.example.ui.screens.ExplorerScreen
 import com.example.ui.screens.NotificationsDialog
 import com.example.ui.screens.SettingsCategory
@@ -179,6 +179,7 @@ private fun AirMountRoot(
     val blackBoxLogsBytes by viewModel.blackBoxLogsBytes.collectAsStateWithLifecycle()
     val uploadSchedulerState by viewModel.uploadSchedulerState.collectAsStateWithLifecycle()
     val reconcileStatus by viewModel.reconcileStatus.collectAsStateWithLifecycle()
+    val autoSyncState by viewModel.autoSyncState.collectAsStateWithLifecycle()
     val allTorrentFiles by viewModel.allTorrentFiles.collectAsStateWithLifecycle()
     val liveTorrentProgress by viewModel.liveTorrentProgress.collectAsStateWithLifecycle()
 
@@ -226,7 +227,8 @@ private fun AirMountRoot(
     var showConnectionSettingsDialog by remember { mutableStateOf(false) }
     var showNotificationsDialog by remember { mutableStateOf(false) }
     var settingsInitialCategory by remember { mutableStateOf<SettingsCategory?>(null) }
-    var cloudSection by remember { mutableStateOf(CloudSection.UPLOADS) }
+    var showDiagnosticsOverlay by remember { mutableStateOf(false) }
+    var showStorageMonitorOverlay by remember { mutableStateOf(false) }
     var detailsTorrentId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(incomingMagnet) {
         if (incomingMagnet != null) viewModel.selectTab(AppTab.DOWNLOADS)
@@ -259,9 +261,15 @@ private fun AirMountRoot(
         torrents.count { it.stateEnum in listOf(TorrentState.DOWNLOADING, TorrentState.UPLOADING, TorrentState.METADATA) }
     }
 
-    BackHandler(enabled = (detailsTorrentId != null || explorerOpen || currentTab != AppTab.DOWNLOADS) && !sheetOpen && editorState == null && imagePreview == null && !showNotificationsDialog) {
+    val mountedDriveCount = remember(drives) {
+        drives.count { it.isMounted }
+    }
+
+    BackHandler(enabled = (detailsTorrentId != null || showDiagnosticsOverlay || showStorageMonitorOverlay || explorerOpen || currentTab != AppTab.DOWNLOADS) && !sheetOpen && editorState == null && imagePreview == null && !showNotificationsDialog) {
         when {
             detailsTorrentId != null -> detailsTorrentId = null
+            showDiagnosticsOverlay -> showDiagnosticsOverlay = false
+            showStorageMonitorOverlay -> showStorageMonitorOverlay = false
             explorerOpen -> viewModel.closeExplorer()
             else -> viewModel.selectTab(AppTab.DOWNLOADS)
         }
@@ -306,7 +314,53 @@ private fun AirMountRoot(
         val isExpanded = maxWidth >= 700.dp
 
         val mainContent: @Composable (Modifier) -> Unit = { mod ->
-            if (explorerOpen) {
+            if (showDiagnosticsOverlay) {
+                DiagnosticsHubScreen(
+                    prefs = prefs,
+                    blackBoxEvents = blackBoxEvents,
+                    report = diagnosticsReport,
+                    isAnalyzing = diagnosticsAnalyzing,
+                    logsFolderBytes = blackBoxLogsBytes,
+                    connectionLogs = logs,
+                    onRunAnalysis = { viewModel.runDiagnosticsAnalysis() },
+                    onExportReport = { viewModel.exportBlackBoxReport() },
+                    onClearBlackBoxLogs = { viewModel.clearBlackBoxLogs() },
+                    onClearConnectionLogs = { viewModel.clearLogs() },
+                    onOpenNotifications = { showNotificationsDialog = true },
+                    onBack = { showDiagnosticsOverlay = false },
+                    modifier = mod
+                )
+            } else if (showStorageMonitorOverlay) {
+                val fallbackReserveBytes = com.example.torrent.SandboxStoragePolicy.resolveProtectedReserveBytes(
+                    configuredSafeHeadroomMb = prefs.safeHeadroomMb,
+                    mandatoryFloorBytes = com.example.torrent.SandboxStoragePolicy.MIN_FLOOR_BYTES
+                )
+                val liveSnapshot = sandboxStorageSnapshot ?: com.example.torrent.SandboxStoragePolicy.computeSnapshot(
+                    mode = prefs.sandboxLimitModeEnum,
+                    manualLimitMb = prefs.torrentSandboxCapMb,
+                    totalPhoneStorageBytes = 0L,
+                    availablePhysicalStorageBytes = if (freeInternalBytes > 0L) freeInternalBytes else Long.MAX_VALUE,
+                    currentSandboxUsageBytes = sandboxUsedBytes,
+                    protectedReserveBytes = fallbackReserveBytes,
+                    mandatorySafetyFloorBytes = com.example.torrent.SandboxStoragePolicy.MIN_FLOOR_BYTES
+                )
+                StorageMonitorScreen(
+                    prefs = prefs,
+                    torrents = torrents,
+                    activeEngineProfile = activeEngineProfile,
+                    snapshot = liveSnapshot,
+                    freeInternalBytes = freeInternalBytes,
+                    safStagingSnapshot = safStagingSnapshot,
+                    onOpenStorageSettings = {
+                        showStorageMonitorOverlay = false
+                        settingsInitialCategory = SettingsCategory.STORAGE
+                        viewModel.selectTab(AppTab.SETTINGS)
+                    },
+                    onOpenNotifications = { showNotificationsDialog = true },
+                    onBack = { showStorageMonitorOverlay = false },
+                    modifier = mod
+                )
+            } else if (explorerOpen) {
                 ExplorerScreen(
                     drives = drives,
                     state = explorerState,
@@ -393,8 +447,7 @@ private fun AirMountRoot(
                         onOpenSystemFiles = { viewModel.openSystemFilesPicker() },
                         autoUploadDeleteAfter = prefs.autoUploadDeleteAfter,
                         onConnectCloudDrive = {
-                            cloudSection = CloudSection.DRIVES
-                            viewModel.selectTab(AppTab.CLOUD)
+                            viewModel.selectTab(AppTab.DRIVES)
                         },
                         stalledTorrentIds = stalledTorrentIds,
                         altLimitsActive = altLimitsActive,
@@ -420,18 +473,19 @@ private fun AirMountRoot(
                         onVerifyAndSync = { viewModel.reconcileTorrent(it.id) },
                         hasRecoveryAlert = prefs.bootRecoveryNeedsUserTap,
                         onOpenNotifications = { showNotificationsDialog = true },
+                        autoSyncState = autoSyncState,
+                        onSyncNow = { viewModel.triggerSyncNow(forceRemoteRefresh = true) },
                         modifier = mod
                     )
                     AppTab.CLOUD -> CloudHubScreen(
-                        selectedSection = cloudSection,
-                        onSelectSection = { cloudSection = it },
                         activeTransferCount = activeTransferCount,
                         hasRecoveryAlert = prefs.bootRecoveryNeedsUserTap,
                         onOpenNotifications = { showNotificationsDialog = true },
                         drives = drives,
                         transfers = transfers,
                         syncState = syncState,
-                        cacheBytes = cacheStats.bytesUsed,
+                        autoSyncState = autoSyncState,
+                        onSyncNow = { viewModel.triggerSyncNow(forceRemoteRefresh = true) },
                         onCancelTransfer = { viewModel.cancelTransfer(it) },
                         onRetryTransfer = { viewModel.retryTransfer(it) },
                         onReplaceConflict = { viewModel.replaceConflictTransfer(it) },
@@ -446,6 +500,12 @@ private fun AirMountRoot(
                         onRunCompare = { viewModel.runFolderCompare() },
                         onExecuteSync = { viewModel.executeSyncMissingOrNewer() },
                         stalledTransferIds = stalledTransferIds,
+                        modifier = mod
+                    )
+                    AppTab.DRIVES -> DrivesScreen(
+                        drives = drives,
+                        cacheBytes = cacheStats.bytesUsed,
+                        activeTransferCount = activeTransferCount,
                         onOpenDrive = { viewModel.openDriveInExplorer(it) },
                         onToggleMount = { viewModel.toggleMount(it) },
                         onAddDrive = { proto ->
@@ -478,49 +538,6 @@ private fun AirMountRoot(
                         },
                         onOpenTeraBoxWeb = { drive -> webBrowserTeraBoxDrive = drive },
                         onOpenSystemFiles = { viewModel.openSystemFilesPicker() },
-                        modifier = mod
-                    )
-                    AppTab.STORAGE -> {
-                        val fallbackReserveBytes = com.example.torrent.SandboxStoragePolicy.resolveProtectedReserveBytes(
-                            configuredSafeHeadroomMb = prefs.safeHeadroomMb,
-                            mandatoryFloorBytes = com.example.torrent.SandboxStoragePolicy.MIN_FLOOR_BYTES
-                        )
-                        val liveSnapshot = sandboxStorageSnapshot ?: com.example.torrent.SandboxStoragePolicy.computeSnapshot(
-                            mode = prefs.sandboxLimitModeEnum,
-                            manualLimitMb = prefs.torrentSandboxCapMb,
-                            totalPhoneStorageBytes = 0L,
-                            availablePhysicalStorageBytes = if (freeInternalBytes > 0L) freeInternalBytes else Long.MAX_VALUE,
-                            currentSandboxUsageBytes = sandboxUsedBytes,
-                            protectedReserveBytes = fallbackReserveBytes,
-                            mandatorySafetyFloorBytes = com.example.torrent.SandboxStoragePolicy.MIN_FLOOR_BYTES
-                        )
-                        StorageMonitorScreen(
-                            prefs = prefs,
-                            torrents = torrents,
-                            activeEngineProfile = activeEngineProfile,
-                            snapshot = liveSnapshot,
-                            freeInternalBytes = freeInternalBytes,
-                            safStagingSnapshot = safStagingSnapshot,
-                            onOpenStorageSettings = {
-                                settingsInitialCategory = SettingsCategory.STORAGE
-                                viewModel.selectTab(AppTab.SETTINGS)
-                            },
-                            onOpenNotifications = { showNotificationsDialog = true },
-                            modifier = mod
-                        )
-                    }
-                    AppTab.DIAGNOSTICS -> DiagnosticsHubScreen(
-                        prefs = prefs,
-                        blackBoxEvents = blackBoxEvents,
-                        report = diagnosticsReport,
-                        isAnalyzing = diagnosticsAnalyzing,
-                        logsFolderBytes = blackBoxLogsBytes,
-                        connectionLogs = logs,
-                        onRunAnalysis = { viewModel.runDiagnosticsAnalysis() },
-                        onExportReport = { viewModel.exportBlackBoxReport() },
-                        onClearBlackBoxLogs = { viewModel.clearBlackBoxLogs() },
-                        onClearConnectionLogs = { viewModel.clearLogs() },
-                        onOpenNotifications = { showNotificationsDialog = true },
                         modifier = mod
                     )
                     AppTab.SETTINGS -> SettingsScreen(
@@ -590,7 +607,10 @@ private fun AirMountRoot(
                         onToggleAltMode = { viewModel.toggleAltMode() },
                         onOpenSpeedSettings = { showSpeedSettingsDialog = true },
                         onOpenConnectionSettings = { showConnectionSettingsDialog = true },
-                        onOpenBlackBoxLogs = { viewModel.selectTab(AppTab.DIAGNOSTICS) },
+                        onOpenBlackBoxLogs = {
+                            viewModel.refreshBlackBoxStats()
+                            showDiagnosticsOverlay = true
+                        },
                         onClearBlackBoxLogs = { viewModel.clearBlackBoxLogs() },
                         onDiagLoggingEnabledChange = { viewModel.updateDiagLoggingEnabled(it) },
                         onDiagDetailLevelChange = { viewModel.updateDiagDetailLevel(it) },
@@ -608,10 +628,14 @@ private fun AirMountRoot(
                         initialCategory = settingsInitialCategory,
                         onConsumeInitialCategory = { settingsInitialCategory = null },
                         onOpenCloudDrives = {
-                            cloudSection = CloudSection.DRIVES
-                            viewModel.selectTab(AppTab.CLOUD)
+                            viewModel.selectTab(AppTab.DRIVES)
                         },
                         onOpenNotifications = { showNotificationsDialog = true },
+                        onOpenStorageMonitor = {
+                            viewModel.refreshCacheStats()
+                            showStorageMonitorOverlay = true
+                        },
+                        onAutoSyncIntervalChange = { viewModel.updateAutoSyncIntervalSeconds(it) },
                         onAnimationsEnabledChange = { viewModel.updateAnimationsEnabled(it) },
                         onNotificationPrefsChange = { dl, ul, st, rec ->
                             viewModel.updateNotificationPreferences(dl, ul, st, rec)
@@ -639,11 +663,15 @@ private fun AirMountRoot(
                         contentColor = LocalLiquidGlassPalette.current.textPrimary
                     ) {
                         AppTab.entries.forEach { tab ->
-                            val selected = !explorerOpen && currentTab == tab
+                            val selected = !showDiagnosticsOverlay && !showStorageMonitorOverlay && !explorerOpen && currentTab == tab
                             NavigationRailItem(
                                 selected = selected,
-                                onClick = { viewModel.selectTab(tab) },
-                                icon = { TabIcon(tab, selected, activeTransferCount, activeTorrentCount) },
+                                onClick = {
+                                    showDiagnosticsOverlay = false
+                                    showStorageMonitorOverlay = false
+                                    viewModel.selectTab(tab)
+                                },
+                                icon = { TabIcon(tab, selected, activeTransferCount, activeTorrentCount, mountedDriveCount) },
                                 label = { Text(tab.label) },
                                 modifier = Modifier.testTag("nav_${tab.name.lowercase()}")
                             )
@@ -655,20 +683,20 @@ private fun AirMountRoot(
                 }
             }
         } else {
-            val dockItems = remember(activeTransferCount, activeTorrentCount, currentTab, explorerOpen) {
+            val dockItems = remember(activeTransferCount, activeTorrentCount, mountedDriveCount, currentTab, explorerOpen, showDiagnosticsOverlay, showStorageMonitorOverlay) {
                 AppTab.entries.map { tab ->
-                    val selected = !explorerOpen && currentTab == tab
+                    val selected = !showDiagnosticsOverlay && !showStorageMonitorOverlay && !explorerOpen && currentTab == tab
                     val icon = when (tab) {
                         AppTab.DOWNLOADS -> if (selected) Icons.Filled.Download else Icons.Outlined.Download
                         AppTab.CLOUD -> if (selected) Icons.Filled.Cloud else Icons.Outlined.Cloud
-                        AppTab.STORAGE -> if (selected) Icons.Filled.Storage else Icons.Outlined.Storage
-                        AppTab.DIAGNOSTICS -> if (selected) Icons.Filled.Terminal else Icons.Outlined.Terminal
+                        AppTab.DRIVES -> if (selected) Icons.Filled.Storage else Icons.Outlined.Storage
                         AppTab.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
                     }
                     val badge = when (tab) {
                         AppTab.DOWNLOADS -> activeTorrentCount
                         AppTab.CLOUD -> activeTransferCount
-                        else -> 0
+                        AppTab.DRIVES -> mountedDriveCount
+                        AppTab.SETTINGS -> 0
                     }
                     GlassDockItem(
                         id = tab.name,
@@ -697,8 +725,16 @@ private fun AirMountRoot(
                     mainContent(Modifier.fillMaxSize())
                     LiquidGlassCapsuleDock(
                         items = dockItems,
-                        selectedIndex = if (explorerOpen) AppTab.CLOUD.ordinal else currentTab.ordinal,
-                        onSelect = { idx -> viewModel.selectTab(AppTab.entries[idx]) },
+                        selectedIndex = when {
+                            showDiagnosticsOverlay || showStorageMonitorOverlay -> AppTab.SETTINGS.ordinal
+                            explorerOpen -> AppTab.DRIVES.ordinal
+                            else -> currentTab.ordinal
+                        },
+                        onSelect = { idx ->
+                            showDiagnosticsOverlay = false
+                            showStorageMonitorOverlay = false
+                            viewModel.selectTab(AppTab.entries[idx])
+                        },
                         modifier = Modifier.align(Alignment.BottomCenter)
                     )
                 }
@@ -790,18 +826,18 @@ private fun AirMountRoot(
 }
 
 @Composable
-private fun TabIcon(tab: AppTab, selected: Boolean, activeTransfers: Int, activeTorrents: Int) {
+private fun TabIcon(tab: AppTab, selected: Boolean, activeTransfers: Int, activeTorrents: Int, mountedDrives: Int) {
     val icon = when (tab) {
         AppTab.DOWNLOADS -> if (selected) Icons.Filled.Download else Icons.Outlined.Download
         AppTab.CLOUD -> if (selected) Icons.Filled.Cloud else Icons.Outlined.Cloud
-        AppTab.STORAGE -> if (selected) Icons.Filled.Storage else Icons.Outlined.Storage
-        AppTab.DIAGNOSTICS -> if (selected) Icons.Filled.Terminal else Icons.Outlined.Terminal
+        AppTab.DRIVES -> if (selected) Icons.Filled.Storage else Icons.Outlined.Storage
         AppTab.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
     }
     val count = when (tab) {
         AppTab.DOWNLOADS -> activeTorrents
         AppTab.CLOUD -> activeTransfers
-        else -> 0
+        AppTab.DRIVES -> mountedDrives
+        AppTab.SETTINGS -> 0
     }
     if (count > 0) {
         BadgedBox(badge = { Badge { Text(count.toString()) } }) {

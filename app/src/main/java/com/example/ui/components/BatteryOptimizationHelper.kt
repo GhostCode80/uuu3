@@ -45,12 +45,12 @@ fun openBatteryOptimizationPrompt(context: Context) {
         com.example.diagnostics.BlackBoxLogger.logStructured(
             eventName = com.example.diagnostics.DiagnosticEventNames.BATTERY_OPTIMIZATION_SETTINGS_OPENED,
             severity = com.example.diagnostics.DiagnosticSeverity.INFO,
-            category = com.example.diagnostics.BlackBoxCategory.SYSTEM_HEALTH,
+            category = com.example.diagnostics.BlackBoxCategory.SYSTEM,
             component = "BATTERY_HELPER",
+            message = "Opened Android battery optimization settings list",
             operation = "open_settings",
             outcome = com.example.diagnostics.DiagnosticOutcome.SUCCESS,
-            reasonCode = "battery_list_opened",
-            safeMessage = "Opened Android battery optimization settings list"
+            reasonCode = "battery_list_opened"
         )
         return
     }
@@ -66,12 +66,12 @@ fun openBatteryOptimizationPrompt(context: Context) {
     com.example.diagnostics.BlackBoxLogger.logStructured(
         eventName = com.example.diagnostics.DiagnosticEventNames.BATTERY_OPTIMIZATION_SETTINGS_OPENED,
         severity = com.example.diagnostics.DiagnosticSeverity.INFO,
-        category = com.example.diagnostics.BlackBoxCategory.SYSTEM_HEALTH,
+        category = com.example.diagnostics.BlackBoxCategory.SYSTEM,
         component = "BATTERY_HELPER",
+        message = if (detailsLaunched) "Opened App Info settings (battery list fallback)" else "Battery optimization settings unavailable on device",
         operation = "open_settings",
         outcome = if (detailsLaunched) com.example.diagnostics.DiagnosticOutcome.RECOVERED else com.example.diagnostics.DiagnosticOutcome.FAILURE,
-        reasonCode = if (detailsLaunched) "app_info_fallback" else "unavailable",
-        safeMessage = if (detailsLaunched) "Opened App Info settings (battery list fallback)" else "Battery optimization settings unavailable on device"
+        reasonCode = if (detailsLaunched) "app_info_fallback" else "unavailable"
     )
     AppEventLogger.info(
         EventCategory.UI_ACTION,

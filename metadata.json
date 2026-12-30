@@ -1,6 +1,6 @@
 {
-  "name": "Galii Air Driw",
-  "description": "Galii Air Driw cloud drive manager and crash-hardened dual-profile BitTorrent engine with Always Active & Auto-Resume, fixed manual storage allocation, configurable Safe Headroom, and TeraBox sync.",
+  "name": "Water Drive Live",
+  "description": "Water Drive Live cloud drive manager and live BitTorrent streaming engine with Always Active & Auto-Resume, configurable Safe Headroom, and TeraBox sync.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

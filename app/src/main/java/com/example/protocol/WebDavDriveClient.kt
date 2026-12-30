@@ -111,7 +111,7 @@ class WebDavDriveClient(
             if (resp.code !in listOf(200, 207)) {
                 throw IllegalStateException("WebDAV error ${resp.code}: ${resp.message}")
             }
-            val xml = resp.body?.string().orEmpty()
+            val xml = readBoundedResponseText(resp)
             parseMultiStatus(xml, path).first
         }
     }
@@ -136,7 +136,7 @@ class WebDavDriveClient(
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (resp.code !in listOf(200, 207)) return@runCatching null
-                parseMultiStatus(resp.body?.string().orEmpty(), "/").second
+                parseMultiStatus(readBoundedResponseText(resp), "/").second
             }
         }.getOrNull()
     }

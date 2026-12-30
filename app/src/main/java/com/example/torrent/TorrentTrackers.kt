@@ -93,7 +93,7 @@ object TorrentTrackers {
     fun downloadRemoteTorrent(url: String): ByteArray {
         val req = Request.Builder()
             .url(url.trim())
-            .header("User-Agent", "GaliiAirDriw/1.0")
+            .header("User-Agent", "WaterDriveLive/1.0")
             .get()
             .build()
         httpClient.newCall(req).execute().use { resp ->

@@ -342,7 +342,7 @@ class TorrentCloudService : Service() {
         // Android 11+ requires startForeground() immediately (<5s) after startForegroundService()
         // before any slow disk, logger, or database initialization.
         createNotificationChannel()
-        startForegroundCompat("Galii Air Driw Engine", "${profile.tier.label} • Ready")
+        startForegroundCompat("Water Drive Live Engine", "${profile.tier.label} • Ready")
         AppEventLogger.init(this)
         BlackBoxLogger.init(this)
         DownloadSpeedLogger.init(this)
@@ -773,14 +773,14 @@ class TorrentCloudService : Service() {
                     BlackBoxLogger.logStructured(
                         eventName = com.example.diagnostics.DiagnosticEventNames.TORRENT_WATCHDOG_RESTART,
                         severity = com.example.diagnostics.DiagnosticSeverity.WARN,
-                        category = com.example.diagnostics.BlackBoxCategory.TORRENT_ENGINE,
+                        category = com.example.diagnostics.BlackBoxCategory.TORRENT_STATE,
                         component = "TORRENT_WATCHDOG",
+                        message = "Torrent watchdog restart (${dlKb}KB/s < ${threshKb}KB/s for ${durationSec}s, peers=${snap.numPeers}, seeds=${snap.numSeeds})",
                         operation = "stall_restart",
                         outcome = com.example.diagnostics.DiagnosticOutcome.RETRY,
                         reasonCode = "low_speed_stall",
                         torrentIdRaw = hash,
-                        safeMessage = "Torrent watchdog restart (${dlKb}KB/s < ${threshKb}KB/s for ${durationSec}s, peers=${snap.numPeers}, seeds=${snap.numSeeds})",
-                        metadata = mapOf(
+                        meta = mapOf(
                             "dl_bps" to snap.downloadRate,
                             "threshold_kbps" to threshKb,
                             "peers" to snap.numPeers,
@@ -4132,7 +4132,7 @@ class TorrentCloudService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching {
                 val nm = getSystemService(NotificationManager::class.java) ?: return
-                val channel = NotificationChannel(CHANNEL_ID, "Galii Air Driw Torrent Engine", NotificationManager.IMPORTANCE_LOW)
+                val channel = NotificationChannel(CHANNEL_ID, "Water Drive Live Torrent Engine", NotificationManager.IMPORTANCE_LOW)
                 nm.createNotificationChannel(channel)
             }
         }
@@ -4174,7 +4174,7 @@ class TorrentCloudService : Service() {
                 )
                 BootRecoveryPolicy.postTapToResumeNotification(
                     context = applicationContext,
-                    title = "Galii Air Driw — Tap to resume",
+                    title = "Water Drive Live — Tap to resume",
                     body = "Android prevented starting transfers from the background. Open the app to resume."
                 )
                 stopSelf()
@@ -4348,18 +4348,18 @@ class TorrentCloudService : Service() {
         BlackBoxLogger.logStructured(
             eventName = com.example.diagnostics.DiagnosticEventNames.TORRENT_TIMEOUT_MARKER_PERSISTED,
             severity = com.example.diagnostics.DiagnosticSeverity.WARN,
-            category = com.example.diagnostics.BlackBoxCategory.SYSTEM_HEALTH,
+            category = com.example.diagnostics.BlackBoxCategory.SYSTEM,
             component = "TORRENT_SERVICE",
+            message = "Authoritative OS onTimeout received (fgsType=$fgsType); timeout marker persisted synchronously",
             operation = "on_timeout",
             outcome = com.example.diagnostics.DiagnosticOutcome.PAUSED,
             reasonCode = "os_datasync_timeout",
-            safeMessage = "Authoritative OS onTimeout received (fgsType=$fgsType); timeout marker persisted synchronously",
-            metadata = mapOf("fgs_type" to fgsType, "used_shared_ms" to quotaSnap.usedSharedMs)
+            meta = mapOf("fgs_type" to fgsType, "used_shared_ms" to quotaSnap.usedSharedMs)
         )
         // Post honest actionable notification immediately via lightweight system IPC
         BootRecoveryPolicy.postTapToResumeNotification(
             context = applicationContext,
-            title = "Galii Air Driw — Downloads paused",
+            title = "Water Drive Live — Downloads paused",
             body = msg
         )
         // Best-effort mirror to DataStore, remote server shutdown, and event log on appScope
@@ -4904,7 +4904,7 @@ class TorrentCloudService : Service() {
                     DataSyncQuotaTracker.onForegroundStartRejected(DataSyncComponent.TORRENT_ENGINE, reason)
                     BootRecoveryPolicy.postTapToResumeNotification(
                         context = context,
-                        title = "Galii Air Driw — Tap to resume",
+                        title = "Water Drive Live — Tap to resume",
                         body = "Android prevented starting transfers from the background. Tap to open and resume."
                     )
                 } else {

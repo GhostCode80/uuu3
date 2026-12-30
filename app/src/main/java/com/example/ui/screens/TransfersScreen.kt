@@ -120,12 +120,24 @@ fun TransfersScreen(
     onRunCompare: () -> Unit,
     onExecuteSync: () -> Unit,
     stalledTransferIds: Set<String> = emptySet(),
+    showCompareCard: Boolean = true,
+    openCompareRequest: Int = 0,
     modifier: Modifier = Modifier
 ) {
     var filter by remember { mutableStateOf(TransferFilter.ALL) }
     var showSyncDialog by remember { mutableStateOf(false) }
     var pendingReplaceConfirm by remember { mutableStateOf<Pair<TransferEntity, RemoteConflictInfo>?>(null) }
     var pendingDeleteConfirm by remember { mutableStateOf<Pair<TransferEntity, RemoteConflictInfo>?>(null) }
+
+    androidx.compose.runtime.LaunchedEffect(openCompareRequest) {
+        if (openCompareRequest > 0) {
+            val mounted = drives.filter { it.isMounted }
+            if (syncState.sourceDrive == null && mounted.isNotEmpty()) {
+                onUpdateSyncSelection(mounted.first(), "/", mounted.getOrNull(1) ?: mounted.first(), "/Backups")
+            }
+            showSyncDialog = true
+        }
+    }
 
     val dedupedTransfers = remember(transfers) { deduplicateTransfers(transfers) }
     val activeAndFailed = remember(dedupedTransfers) {
@@ -175,49 +187,51 @@ fun TransfersScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                item {
-                    LiquidGlassCard(
-                        accentGlow = LocalLiquidGlassPalette.current.accentViolet,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                if (showCompareCard) {
+                    item {
+                        LiquidGlassCard(
+                            accentGlow = LocalLiquidGlassPalette.current.accentViolet,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.size(44.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Filled.CompareArrows, null, tint = MaterialTheme.colorScheme.primary)
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Folder Compare & Sync", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
-                                    InfoIconButton(topic = HelpTopic.FOLDER_COMPARE_SYNC)
-                                }
-                                Text(
-                                    "Mirror missing or newer files between any two mounted drives",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Button(
-                                onClick = {
-                                    val mounted = drives.filter { it.isMounted }
-                                    if (syncState.sourceDrive == null && mounted.isNotEmpty()) {
-                                        onUpdateSyncSelection(mounted.first(), "/", mounted.getOrNull(1) ?: mounted.first(), "/Backups")
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Filled.CompareArrows, null, tint = MaterialTheme.colorScheme.primary)
                                     }
-                                    showSyncDialog = true
-                                },
-                                modifier = Modifier.testTag("open_sync_dialog_button")
-                            ) {
-                                Text("Sync")
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Folder Compare & Sync", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
+                                        InfoIconButton(topic = HelpTopic.FOLDER_COMPARE_SYNC)
+                                    }
+                                    Text(
+                                        "Mirror missing or newer files between any two mounted drives",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        val mounted = drives.filter { it.isMounted }
+                                        if (syncState.sourceDrive == null && mounted.isNotEmpty()) {
+                                            onUpdateSyncSelection(mounted.first(), "/", mounted.getOrNull(1) ?: mounted.first(), "/Backups")
+                                        }
+                                        showSyncDialog = true
+                                    },
+                                    modifier = Modifier.testTag("open_sync_dialog_button")
+                                ) {
+                                    Text("Sync")
+                                }
                             }
                         }
                     }

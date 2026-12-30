@@ -33,8 +33,20 @@ object IpFilterParser {
                 runCatching {
                     val lower = file.name.lowercase()
                     if (lower.endsWith(".p2b")) {
-                        // PeerGuardian binary (.p2b) fallback: scan printable IP range text if ASCII/UTF-8
-                        val text = file.inputStream().use { it.readBytes().take(2 * 1024 * 1024).toByteArray().decodeToString() }
+                        // PeerGuardian binary (.p2b) fallback: bounded 2 MB read so large files never spike heap on <3 GB RAM
+                        val maxBytes = 2 * 1024 * 1024
+                        val out = java.io.ByteArrayOutputStream(minOf(file.length().toInt().coerceAtLeast(1024), maxBytes))
+                        val chunk = ByteArray(16 * 1024)
+                        var remaining = maxBytes
+                        file.inputStream().use { input ->
+                            while (remaining > 0) {
+                                val read = input.read(chunk, 0, minOf(chunk.size, remaining))
+                                if (read <= 0) break
+                                out.write(chunk, 0, read)
+                                remaining -= read
+                            }
+                        }
+                        val text = out.toByteArray().decodeToString()
                         for (line in text.lineSequence()) {
                             if (ruleCount >= MAX_RULES) break
                             if (addLineRule(filter, line)) ruleCount++

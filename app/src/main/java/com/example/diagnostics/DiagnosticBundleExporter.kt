@@ -99,7 +99,21 @@ object DiagnosticBundleExporter {
         val checksums = linkedMapOf<String, String>()
         val entriesWritten = ArrayList<String>()
 
-        ZipOutputStream(BufferedOutputStream(outputStream)).use { zos ->
+        var bytesWrittenCount = 0L
+        val countingStream = object : OutputStream() {
+            override fun write(b: Int) {
+                outputStream.write(b)
+                bytesWrittenCount++
+            }
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                outputStream.write(b, off, len)
+                bytesWrittenCount += len.toLong()
+            }
+            override fun flush() = outputStream.flush()
+            override fun close() = outputStream.close()
+        }
+
+        ZipOutputStream(BufferedOutputStream(countingStream)).use { zos ->
             fun putBytes(entryPath: String, bytes: ByteArray) {
                 val safePath = entryPath.trimStart('/').replace('\\', '/')
                 require(!safePath.contains("..")) { "Invalid zip entry path" }
@@ -301,10 +315,12 @@ object DiagnosticBundleExporter {
             zos.closeEntry()
             val manifestHash = sha256Hex(manifestBytes)
 
+            Triple(entriesWritten.size + 1, logFileCount, manifestHash)
+        }.let { (entryCount, logFileCount, manifestHash) ->
             return DiagnosticBundleResult(
                 fileName = fileName,
-                sizeBytes = 0L, // Caller may read file length if needed
-                entryCount = entriesWritten.size + 1,
+                sizeBytes = bytesWrittenCount,
+                entryCount = entryCount,
                 logFileCount = logFileCount,
                 manifestSha256 = manifestHash,
                 summaryPreview = report.summaryText

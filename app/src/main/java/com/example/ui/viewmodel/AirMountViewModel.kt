@@ -74,6 +74,8 @@ import com.example.torrent.ProfileSwitchState
 import com.example.torrent.TorrentCloudService
 import com.example.torrent.TorrentEngineProfile
 import com.example.torrent.TorrentFileStorage
+import com.example.workers.AutoSyncCoordinator
+import com.example.workers.AutoSyncState
 import com.example.workers.AutoUploadWorker
 import com.example.workers.ReconcileStatus
 import com.example.workers.ReconcileWorker
@@ -92,8 +94,7 @@ import kotlinx.coroutines.isActive
 enum class AppTab(val label: String) {
     DOWNLOADS("Downloads"),
     CLOUD("Cloud"),
-    STORAGE("Storage"),
-    DIAGNOSTICS("Diagnostics"),
+    DRIVES("Drives"),
     SETTINGS("Settings")
 }
 
@@ -473,6 +474,7 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
 
     val activeEngineProfile: StateFlow<TorrentEngineProfile> = TorrentCloudService.activeEngineProfile
     val profileSwitchState: StateFlow<ProfileSwitchState> = TorrentCloudService.profileSwitchState
+    val autoSyncState: StateFlow<AutoSyncState> = AutoSyncCoordinator.state
 
     val pcRemoteState: StateFlow<com.example.ui.screens.PcRemoteUiState> = combine(
         TorrentCloudService.remoteServerRunning,
@@ -498,6 +500,7 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
             _imagePreview.value = null
         }
         refreshCacheStats()
+        AutoSyncCoordinator.start(app)
         viewModelScope.launch(Dispatchers.IO) {
             sandboxUsedBytes.collect {
                 _freeInternalBytes.value = queryFreeInternalBytes()
@@ -514,6 +517,7 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
                 TeraBoxCloudProvider.maxActiveTorrentUploads = p.maxConcurrentUploads
                 UploadScheduler.setUploadBandwidthLimit(p.uploadBandwidthLimitKbps)
                 TeraBoxCloudProvider.userUploadLimitKbps = p.uploadBandwidthLimitKbps
+                AutoSyncCoordinator.updateIntervalSeconds(p.autoSyncIntervalSeconds)
                 _safStagingSnapshot.value = com.example.protocol.NonSeekableSafStager.sharedFor(
                     app,
                     p.safStagingBudgetMb.toLong() * 1024L * 1024L
@@ -602,11 +606,33 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
         emitMessage(if (torrentId == null) "Verifying & syncing all torrents…" else "Verifying & syncing torrent files…")
     }
 
+    fun triggerSyncNow(forceRemoteRefresh: Boolean = true) {
+        viewModelScope.launch(Dispatchers.IO + uiErrorHandler) {
+            val result = AutoSyncCoordinator.syncNow(app, forceRemoteRefresh = forceRemoteRefresh)
+            emitMessage(result.toSummary())
+        }
+    }
+
+    fun updateAutoSyncIntervalSeconds(seconds: Int) {
+        val allowed = if (seconds in setOf(0, 30, 60, 300)) seconds else 60
+        AutoSyncCoordinator.updateIntervalSeconds(allowed)
+        viewModelScope.launch(uiErrorHandler) {
+            prefsRepo.setAutoSyncIntervalSeconds(allowed)
+            val label = when (allowed) {
+                0 -> "Off (Manual Only)"
+                30 -> "30 Seconds"
+                60 -> "1 Minute"
+                300 -> "5 Minutes"
+                else -> "1 Minute"
+            }
+            emitMessage("Auto-Sync interval: $label")
+        }
+    }
+
     fun selectTab(tab: AppTab) {
         _explorerOpen.value = false
         _currentTab.value = tab
-        if (tab == AppTab.SETTINGS || tab == AppTab.STORAGE) refreshCacheStats()
-        if (tab == AppTab.DIAGNOSTICS) refreshBlackBoxStats()
+        if (tab == AppTab.SETTINGS || tab == AppTab.DRIVES) refreshCacheStats()
     }
 
     fun closeExplorer() {
@@ -849,7 +875,13 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
                 val client = DriveClientFactory.create(app, drive)
                 val pinned = pinnedDao.getByKey(cacheManager.cacheKey(drive.id, file.path))
                 val bytes = if (pinned != null && File(pinned.localCachePath).exists()) {
-                    withContext(Dispatchers.IO) { File(pinned.localCachePath).readBytes() }
+                    withContext(Dispatchers.IO) {
+                        val pf = File(pinned.localCachePath)
+                        if (pf.length() > 6L * 1024L * 1024L) {
+                            throw IllegalStateException("Pinned file exceeds 6 MB inline preview limit")
+                        }
+                        pf.readBytes()
+                    }
                 } else {
                     client.readBytes(file.path, maxBytes = 6L * 1024L * 1024L)
                 }
@@ -1450,7 +1482,13 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
                 }
                 storedUri = cached.toURI().toString()
                 val parseResult = runCatching {
-                    val ti = withContext(Dispatchers.IO) { org.libtorrent4j.TorrentInfo(cached.readBytes()) }
+                    val ti = withContext(Dispatchers.IO) {
+                        val maxTorrentBytes = 16L * 1024L * 1024L
+                        if (cached.length() !in 1L..maxTorrentBytes) {
+                            throw IllegalStateException(".torrent file exceeds 16 MB safety limit")
+                        }
+                        org.libtorrent4j.TorrentInfo(cached.readBytes())
+                    }
                     val parsedHash = com.example.torrent.TorrentIdentityHelper.extractSupportedV1Hash(ti)
                     Triple(parsedHash, ti.name(), true)
                 }.getOrNull()
@@ -1612,27 +1650,57 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
 
     fun exportTorrentToUri(t: TorrentEntity, destUri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
-            val bytes = TorrentCloudService.exportTorrentBytes(t.infoHash) ?: run {
-                val cachedUri = t.magnetOrUri
-                if (cachedUri.startsWith("file://", true) || cachedUri.startsWith("content://", true)) {
-                    runCatching {
-                        val u = Uri.parse(cachedUri)
-                        if (u.scheme == "file") File(u.path ?: "").readBytes()
-                        else app.contentResolver.openInputStream(u)?.use { it.readBytes() }
-                    }.getOrNull()
-                } else null
-            }
-            if (bytes == null || bytes.isEmpty()) {
-                emitMessage("Metadata not available to export yet")
+            val maxTorrentBytes = 16L * 1024L * 1024L
+            val exportedBytes = TorrentCloudService.exportTorrentBytes(t.infoHash)
+            if (exportedBytes != null && exportedBytes.isNotEmpty()) {
+                runCatching {
+                    app.contentResolver.openOutputStream(destUri)?.use { it.write(exportedBytes) }
+                        ?: error("Could not open output stream")
+                }.onSuccess {
+                    emitMessage("Exported '${t.name}.torrent'")
+                }.onFailure {
+                    emitMessage("Export failed: ${it.message ?: "error"}")
+                }
                 return@launch
             }
-            runCatching {
-                app.contentResolver.openOutputStream(destUri)?.use { it.write(bytes) }
-                    ?: error("Could not open output stream")
-            }.onSuccess {
-                emitMessage("Exported '${t.name}.torrent'")
-            }.onFailure {
-                emitMessage("Export failed: ${it.message ?: "error"}")
+            val cachedUri = t.magnetOrUri
+            if (cachedUri.startsWith("file://", true) || cachedUri.startsWith("content://", true)) {
+                val u = Uri.parse(cachedUri)
+                var copiedBytes = 0L
+                val copyRes = runCatching {
+                    val input = if (u.scheme == "file") {
+                        val src = File(u.path ?: "")
+                        if (!src.exists() || src.length() > maxTorrentBytes) {
+                            throw IllegalStateException("Torrent file missing or exceeds 16 MB limit")
+                        }
+                        src.inputStream()
+                    } else {
+                        app.contentResolver.openInputStream(u)
+                    } ?: throw IllegalStateException("Metadata not available to export yet")
+                    input.use { src ->
+                        val output = app.contentResolver.openOutputStream(destUri)
+                            ?: error("Could not open output stream")
+                        output.use { dst ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val read = src.read(buf)
+                                if (read <= 0) break
+                                copiedBytes += read
+                                if (copiedBytes > maxTorrentBytes) {
+                                    throw IllegalStateException("Torrent file exceeds 16 MB limit")
+                                }
+                                dst.write(buf, 0, read)
+                            }
+                        }
+                    }
+                }
+                copyRes.onSuccess {
+                    emitMessage(if (copiedBytes > 0L) "Exported '${t.name}.torrent'" else "Metadata not available to export yet")
+                }.onFailure {
+                    emitMessage("Export failed: ${it.message ?: "error"}")
+                }
+            } else {
+                emitMessage("Metadata not available to export yet")
             }
         }
     }
@@ -1645,7 +1713,7 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
             return
         }
         val relPath = if (t.autoManage && t.category.isNotBlank()) "/Torrents/${t.category}" else "/Torrents"
-        selectTab(AppTab.CLOUD)
+        selectTab(AppTab.DRIVES)
         openDriveInExplorer(localDrive, relPath)
     }
 
@@ -1943,7 +2011,7 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
     fun updateDiagDetailLevel(level: String) = viewModelScope.launch {
         val sev = com.example.diagnostics.DiagnosticSeverity.fromStored(level)
         prefsRepo.setDiagDetailLevel(sev.name)
-        com.example.diagnostics.BlackBoxLogger.applyConfig(minSev = sev)
+        com.example.diagnostics.BlackBoxLogger.applyConfig(detailLevel = sev)
         emitMessage("Log detail level set to ${sev.name}")
     }
 
@@ -2110,7 +2178,7 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 app.startActivity(fallback)
-            }.onFailure { emitMessage("Open the system Files app to see Galii Air Driw Storage") }
+            }.onFailure { emitMessage("Open the system Files app to see Water Drive Live Storage") }
         }
     }
 

@@ -273,7 +273,11 @@ object BlackBoxLogger {
         logsDirRef?.let { enforceRotationCap(it) }
     }
 
-    fun applyConfig(enabled: Boolean, detailLevel: DiagnosticSeverity, retentionMb: Int) {
+    fun applyConfig(
+        enabled: Boolean = loggingEnabled,
+        detailLevel: DiagnosticSeverity = minSeverity,
+        retentionMb: Int = (maxLogsDirBytes / (1024L * 1024L)).toInt().coerceIn(5, 50)
+    ) {
         loggingEnabled = enabled
         minSeverity = detailLevel
         setRetentionLimitMb(retentionMb)
@@ -303,6 +307,9 @@ object BlackBoxLogger {
 
     private val _events = MutableStateFlow<List<BlackBoxEvent>>(emptyList())
     val events: StateFlow<List<BlackBoxEvent>> = _events.asStateFlow()
+
+    private val _logsFolderBytes = MutableStateFlow(0L)
+    val logsFolderBytes: StateFlow<Long> = _logsFolderBytes.asStateFlow()
 
     private val _interruptions = MutableStateFlow<List<InterruptionRecord>>(emptyList())
     val interruptions: StateFlow<List<InterruptionRecord>> = _interruptions.asStateFlow()
@@ -334,7 +341,8 @@ object BlackBoxLogger {
 
     fun statsSnapshot(context: Context? = appContext): DiagnosticLoggerStats {
         val newest = _events.value.firstOrNull()
-        val usedBytes = context?.let { getLogsFolderBytes(it) } ?: 0L
+        val usedBytes = context?.let { getLogsFolderBytes(it) } ?: _logsFolderBytes.value
+        _logsFolderBytes.value = usedBytes
         return DiagnosticLoggerStats(
             enabled = loggingEnabled,
             detailLevel = minSeverity,
@@ -465,6 +473,7 @@ object BlackBoxLogger {
                     }
                 }
                 enforceRotationCap(dir)
+                _logsFolderBytes.value = dir.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
             }
             if (result.isFailure) {
                 droppedEventsCounter.addAndGet(copy.size.toLong())
@@ -495,7 +504,10 @@ object BlackBoxLogger {
                 ?.sortedWith(compareBy<File> { it.lastModified() }.thenBy { it.name })
                 ?: return
             var totalBytes = files.sumOf { it.length() }
-            if (totalBytes <= capBytesOverride) return
+            if (totalBytes <= capBytesOverride) {
+                _logsFolderBytes.value = totalBytes
+                return
+            }
             for (old in files) {
                 if (totalBytes <= capBytesOverride) break
                 val sz = old.length()
@@ -503,6 +515,7 @@ object BlackBoxLogger {
                     totalBytes -= sz
                 }
             }
+            _logsFolderBytes.value = totalBytes.coerceAtLeast(0L)
         }
     }
 
@@ -1404,6 +1417,7 @@ object BlackBoxLogger {
             runCatching {
                 getLogsDirectory(context).listFiles()?.forEach { it.delete() }
             }
+            _logsFolderBytes.value = 0L
         }
     }
 
@@ -1433,7 +1447,7 @@ object BlackBoxLogger {
             Intent(Intent.ACTION_SEND_MULTIPLE).apply {
                 type = "text/plain"
                 putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-                putExtra(Intent.EXTRA_SUBJECT, "Galii Air Driw — Full Diagnostic Report")
+                putExtra(Intent.EXTRA_SUBJECT, "Water Drive Live — Full Diagnostic Report")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         }.getOrNull()

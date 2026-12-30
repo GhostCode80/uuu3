@@ -197,8 +197,9 @@ object SkipProgressGuard {
             }
         }!!
         persistQuietly()
-        if (safeReread > 0L) {
-            BlackBoxLogger.recordSeparatedBytes(sourceRereadBytes = safeReread)
+        val totalReread = rereadBytes.coerceAtLeast(0L)
+        if (totalReread > 0L) {
+            BlackBoxLogger.recordSeparatedBytes(sourceReread = totalReread)
         }
         if (!chunkUploaded || updated.stalledSkipRuns > 0 || updated.fullBudgetSkipRuns > 0) {
             val shouldPause = updated.stalledSkipRuns >= MAX_NO_PROGRESS_SKIP_RETRIES ||
@@ -218,6 +219,7 @@ object SkipProgressGuard {
                 },
                 category = BlackBoxCategory.FILE_OP,
                 component = "SKIP_GUARD",
+                message = "Skip progress offset=${updated.lastOffsetReached} reread=${updated.totalRereadBytes} stalled=${updated.stalledSkipRuns} fullBudget=${updated.fullBudgetSkipRuns} staging=$duringStaging",
                 operation = "record_run",
                 outcome = if (shouldPause) {
                     com.example.diagnostics.DiagnosticOutcome.BLOCKED
@@ -234,8 +236,8 @@ object SkipProgressGuard {
                 transferIdRaw = transferId,
                 durationMs = updated.lastSkipDurationMs,
                 retryAttempt = updated.stalledSkipRuns,
-                safeMessage = "Skip progress offset=${updated.lastOffsetReached} reread=${updated.totalRereadBytes} stalled=${updated.stalledSkipRuns} fullBudget=${updated.fullBudgetSkipRuns} staging=$duringStaging",
-                metadata = mapOf(
+                newState = if (shouldPause) "NO_PROGRESS_PAUSE" else if (chunkUploaded) "PROGRESS" else "SKIP_RETRY",
+                meta = mapOf(
                     "offset_bytes" to updated.lastOffsetReached,
                     "reread_bytes" to updated.totalRereadBytes,
                     "duration_ms" to updated.lastSkipDurationMs,

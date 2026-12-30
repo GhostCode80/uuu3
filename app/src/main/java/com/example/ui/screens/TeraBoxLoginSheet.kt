@@ -865,7 +865,7 @@ private fun RendererRecoveryCard(
                 Icon(Icons.Filled.WarningAmber, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(36.dp))
                 Text("Embedded login page stopped responding", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "TeraBox's heavy desktop site ran out of WebView memory. You can retry, or sign in via Chrome (${host.removePrefix("https://www.")}) and copy your cookies / cURL — Galii Air Driw will auto-detect everything.",
+                    "TeraBox's heavy desktop site ran out of WebView memory. You can retry, or sign in via Chrome (${host.removePrefix("https://www.")}) and copy your cookies / cURL — Water Drive Live will auto-detect everything.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Notifications
@@ -89,10 +91,14 @@ fun DiagnosticsHubScreen(
     onClearBlackBoxLogs: () -> Unit,
     onClearConnectionLogs: () -> Unit,
     onOpenNotifications: () -> Unit,
+    onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val glass = LocalLiquidGlassPalette.current
     val context = LocalContext.current
+    if (onBack != null) {
+        BackHandler(onBack = onBack)
+    }
     var selectedSection by remember { mutableStateOf(DiagnosticsSection.BLACK_BOX) }
 
     val appEvents by AppEventLogger.events.collectAsStateWithLifecycle()
@@ -144,10 +150,23 @@ fun DiagnosticsHubScreen(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    GlassIconSquircle(Icons.Filled.Terminal, glass.accentViolet, size = 42.dp, iconSize = 20.dp)
+                    if (onBack != null) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("diagnostics_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back to Settings",
+                                tint = glass.textPrimary
+                            )
+                        }
+                    } else {
+                        GlassIconSquircle(Icons.Filled.Terminal, glass.accentViolet, size = 42.dp, iconSize = 20.dp)
+                    }
                     Column {
                         Text(
                             text = "Diagnostics",

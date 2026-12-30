@@ -52,7 +52,7 @@ class HttpIndexDriveClient(
         val req = Request.Builder().url(buildUrl(path, isDirHint = true)).get().build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}: ${resp.message}")
-            val html = resp.body?.string().orEmpty()
+            val html = readBoundedResponseText(resp)
             parseHtmlDirectory(html, path)
         }
     }

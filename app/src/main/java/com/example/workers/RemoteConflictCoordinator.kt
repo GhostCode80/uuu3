@@ -844,18 +844,18 @@ class RemoteConflictCoordinator(
                                     freedBytes = outcome.freedBytes.coerceAtLeast(0L)
                                     cleanupLabel = "DELETED"
                                     onSandboxSpaceReclaimed(freedBytes)
-                                    BlackBoxLogger.recordSeparatedBytes(sandboxBytesDeleted = freedBytes)
+                                    BlackBoxLogger.recordSeparatedBytes(sandboxDeleted = freedBytes)
                                     BlackBoxLogger.logStructured(
                                         eventName = com.example.diagnostics.DiagnosticEventNames.SAFE_DELETE_COMPLETED,
                                         severity = com.example.diagnostics.DiagnosticSeverity.INFO,
                                         category = com.example.diagnostics.BlackBoxCategory.FILE_OP,
                                         component = "CONFLICT_COORD",
+                                        message = "Sandbox file safely deleted after remote verification (freed=${freedBytes}B)",
                                         operation = "safe_delete_sandbox",
                                         outcome = com.example.diagnostics.DiagnosticOutcome.SUCCESS,
                                         reasonCode = trigger.tag,
                                         transferIdRaw = transferId,
-                                        safeMessage = "Sandbox file safely deleted after remote verification (freed=${freedBytes}B)",
-                                        metadata = mapOf("freed_bytes" to freedBytes, "trigger" to trigger.tag)
+                                        meta = mapOf("freed_bytes" to freedBytes, "trigger" to trigger.tag)
                                     )
                                     AppEventLogger.info(
                                         EventCategory.SAFE_DELETE,
@@ -876,12 +876,12 @@ class RemoteConflictCoordinator(
                                         severity = com.example.diagnostics.DiagnosticSeverity.WARN,
                                         category = com.example.diagnostics.BlackBoxCategory.FILE_OP,
                                         component = "CONFLICT_COORD",
+                                        message = "Sandbox safe delete failed: ${com.example.diagnostics.DiagnosticRedactor.redact(outcome.reason)}",
                                         operation = "safe_delete_sandbox",
                                         outcome = com.example.diagnostics.DiagnosticOutcome.FAILURE,
                                         reasonCode = "cleanup_failed",
                                         transferIdRaw = transferId,
-                                        safeMessage = "Sandbox safe delete failed: ${com.example.diagnostics.DiagnosticRedactor.redact(outcome.reason)}",
-                                        metadata = mapOf("trigger" to trigger.tag)
+                                        meta = mapOf("trigger" to trigger.tag)
                                     )
                                     AppEventLogger.warn(
                                         EventCategory.SAFE_DELETE,
@@ -900,12 +900,12 @@ class RemoteConflictCoordinator(
                             severity = com.example.diagnostics.DiagnosticSeverity.INFO,
                             category = com.example.diagnostics.BlackBoxCategory.FILE_OP,
                             component = "CONFLICT_COORD",
+                            message = "Local Vault / non-sandbox source preserved untouched",
                             operation = "protect_source",
                             outcome = com.example.diagnostics.DiagnosticOutcome.SKIPPED,
                             reasonCode = ctx.sourceType.tag,
                             transferIdRaw = transferId,
-                            safeMessage = "Local Vault / non-sandbox source preserved untouched",
-                            metadata = mapOf("source_type" to ctx.sourceType.tag, "trigger" to trigger.tag)
+                            meta = mapOf("source_type" to ctx.sourceType.tag, "trigger" to trigger.tag)
                         )
                         AppEventLogger.info(
                             EventCategory.REMOTE_VERIFY,

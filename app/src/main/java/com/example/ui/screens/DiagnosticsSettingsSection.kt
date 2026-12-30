@@ -120,13 +120,13 @@ fun DiagnosticsLoggingCard(
         statusMessage = null
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                DiagnosticBundleExporter.exportToUri(context, uri)
+                DiagnosticBundleExporter.exportToUri(context, prefs, uri)
             }
             isExporting = false
             statusMessage = result.fold(
                 onSuccess = {
-                    val kb = it.zipSizeBytes / 1024L
-                    "Diagnostic bundle saved (${kb} KB, ${it.fileCount} files, redacted & checksummed)"
+                    val kb = it.sizeBytes / 1024L
+                    "Diagnostic bundle saved (${kb} KB, ${it.entryCount} files, redacted & checksummed)"
                 },
                 onFailure = { "Export failed: ${it.message ?: it::class.java.simpleName}" }
             )
@@ -282,7 +282,7 @@ fun DiagnosticsLoggingCard(
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DiagStatTile("Critical", stats.criticalCount.toString(), glass.accentRose, Modifier.weight(1f))
-                    DiagStatTile("Dropped", stats.droppedCount.toString(), if (stats.droppedCount > 0) AirAmber else glass.textSecondary, Modifier.weight(1f))
+                    DiagStatTile("Dropped", stats.droppedEvents.toString(), if (stats.droppedEvents > 0) AirAmber else glass.textSecondary, Modifier.weight(1f))
                     DiagStatTile("Recovered", stats.corruptedLinesRecovered.toString(), AirTeal, Modifier.weight(1f))
                 }
                 HorizontalDivider()
@@ -331,8 +331,13 @@ fun DiagnosticsLoggingCard(
             ) {
                 Button(
                     onClick = {
-                        previewText = DiagnosticBundleExporter.buildPreviewSummary(context)
+                        previewText = "Preparing diagnostic summary..."
                         showExportPreview = true
+                        scope.launch {
+                            previewText = withContext(Dispatchers.IO) {
+                                DiagnosticBundleExporter.buildPreviewSummary(context, prefs).summaryText
+                            }
+                        }
                     },
                     enabled = !isExporting,
                     modifier = Modifier
@@ -413,7 +418,7 @@ fun DiagnosticsLoggingCard(
                     onClick = {
                         showExportPreview = false
                         val stamp = DateFormat.format("yyyyMMdd_HHmm", Date()).toString()
-                        exportZipLauncher.launch("galii_diagnostics_$stamp.zip")
+                        exportZipLauncher.launch("water_drive_diagnostics_$stamp.zip")
                     },
                     modifier = Modifier
                         .heightIn(min = 48.dp)

@@ -305,7 +305,7 @@ class BootRecoveryWorker(
                     app.preferencesRepository.setBootRecoveryState(msg, needsUserTap = true)
                     BootRecoveryPolicy.postTapToResumeNotification(
                         context = applicationContext,
-                        title = "Galii Air Driw — Recovery paused",
+                        title = "Water Drive Live — Recovery paused",
                         body = "$msg. Free space and tap to review."
                     )
                     AppEventLogger.warn(EventCategory.STORAGE, "BootRecoveryWorker ($reason): $msg")

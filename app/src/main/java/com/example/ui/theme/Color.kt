@@ -2,98 +2,98 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Galii Air Driw — Volcanic Obsidian × Solar Mint × Coral Amber (Dark Palette)
-val ObsidianBase = Color(0xFF0B0C10)       // Deep volcanic charcoal canvas
-val NavyDepthMid = Color(0xFF12151E)       // Graphite atmospheric gradient stop
-val GlassTint = Color(0xFF161A24)          // Smoked graphite glass card fill
-val GlassTintElevated = Color(0xFF1E2330)  // Elevated smoked glass
-val GlassBorderTop = Color(0x5219E3B1)     // Luminous mint rim (32%)
-val GlassBorderBottom = Color(0x1AFF8A3D)  // Subtle solar amber lower rim (10%)
-val GlassSheenTop = Color(0x1AE6FFF8)      // Cool mint specular sheen (10%)
+// Water Drive Live — Deep Abyssal Ocean × Glacial Aqua × Bioluminescent Azure (Dark Palette)
+val ObsidianBase = Color(0xFF020C18)       // Deep abyssal ocean canvas
+val NavyDepthMid = Color(0xFF062038)       // Deep marine atmospheric gradient stop
+val GlassTint = Color(0xFF09223A)          // Translucent ocean-sapphire glass card fill
+val GlassTintElevated = Color(0xFF0E3150)  // Elevated pelagic glass
+val GlassBorderTop = Color(0x6622D3EE)     // Luminous glacial aqua rim (40%)
+val GlassBorderBottom = Color(0x262DD4BF)  // Soft seafoam lower rim (15%)
+val GlassSheenTop = Color(0x22CCF4FF)      // Cool water-surface specular sheen (13%)
 
-// Ambient luminous orbs (Dark) — Warm Ember & Deep Teal
-val OrbViolet = Color(0xFF6B2D16)          // Warm burnt-amber ember orb
-val OrbIndigo = Color(0xFF064E43)          // Deep oceanic teal orb
-val OrbMagenta = Color(0xFF1A365D)         // Muted sapphire depth orb
+// Ambient luminous orbs (Dark) — Deep Reef Teal & Bioluminescent Cobalt
+val OrbViolet = Color(0xFF075985)          // Deep reef azure orb
+val OrbIndigo = Color(0xFF0E4C6C)          // Pelagic cerulean orb
+val OrbMagenta = Color(0xFF0D5C63)         // Seafoam lagoon glow orb
 
 // Luminous accents (Dark)
-val GlassCyan = Color(0xFF19E3B1)          // Primary solar mint teal
-val GlassSky = Color(0xFF5B9BFF)           // Secondary electric sapphire
-val GlassViolet = Color(0xFFFF8A3D)        // Coral amber energy accent
-val GlassMagenta = Color(0xFFFF6B8A)       // Warm rose-gold upload gradient end
-val GlassEmerald = Color(0xFF2CE59B)       // Active / Verified emerald
-val GlassAmber = Color(0xFFFFB84D)         // Warning / Stalled gold
-val GlassRose = Color(0xFFFF5C6C)          // Error / Delete coral-red
-val GlassTextPrimary = Color(0xFFF4F6F9)   // Crisp chalk white
-val GlassTextSecondary = Color(0xFF9AA4B2) // Warm slate grey
+val GlassCyan = Color(0xFF22D3EE)          // Primary glacial aqua
+val GlassSky = Color(0xFF38BDF8)           // Secondary cerulean azure
+val GlassViolet = Color(0xFF60A5FA)        // Electric sky-blue energy accent
+val GlassMagenta = Color(0xFF06B6D4)       // Deep lagoon cyan upload accent
+val GlassEmerald = Color(0xFF2DD4BF)       // Active / Verified seafoam teal
+val GlassAmber = Color(0xFFFBBF24)         // Warning / Stalled sunlit amber
+val GlassRose = Color(0xFFFB7185)          // Error / Delete coral reef red
+val GlassTextPrimary = Color(0xFFECF8FF)   // Crisp ice-white
+val GlassTextSecondary = Color(0xFF8FB7CE) // Misty sea-slate
 
-// Galii Air Driw — Warm Alabaster × Emerald × Burnt Coral (Light Palette)
-val LightGlassBase = Color(0xFFF6F5F1)         // Warm alabaster paper canvas
-val LightGlassBaseBottom = Color(0xFFEAECE8)   // Soft sage-stone bottom stop
-val LightGlassTint = Color(0xFFFFFFFF)         // Porcelain translucent white
-val LightGlassTintElevated = Color(0xFFFCFBF8)
-val LightGlassBorderTop = Color(0xF5FFFFFF)    // Specular white top rim
-val LightGlassBorderMid = Color(0x3D059669)    // Subtle emerald glass edge
-val LightGlassBorderBottom = Color(0x28D95D1E) // Soft burnt-coral bottom rim
-val LightGlassSheenTop = Color(0x99FFFFFF)     // Glossy light sheen
-val LightOrbCyan = Color(0xFF19E3B1)
-val LightOrbIndigo = Color(0xFFFFB074)
-val LightOrbAqua = Color(0xFF60A5FA)
-val LightGlassCyan = Color(0xFF047857)         // High-contrast deep emerald teal
-val LightGlassSky = Color(0xFF1D4ED8)
-val LightGlassViolet = Color(0xFFD95D1E)       // High-contrast burnt coral amber
-val LightGlassMagenta = Color(0xFFBE185D)
-val LightGlassEmerald = Color(0xFF059669)
+// Water Drive Live — Crystal Spring × Ocean Cobalt × Lagoon Teal (Light Palette)
+val LightGlassBase = Color(0xFFEAF6FC)         // Crystal spring water canvas
+val LightGlassBaseBottom = Color(0xFFCDEAF8)   // Soft tide-pool sky bottom stop
+val LightGlassTint = Color(0xFFFFFFFF)         // Clear glass white
+val LightGlassTintElevated = Color(0xFFF4FBFF)
+val LightGlassBorderTop = Color(0xF5FFFFFF)    // Specular sunlit rim
+val LightGlassBorderMid = Color(0x420284C7)    // Crisp cobalt glass edge
+val LightGlassBorderBottom = Color(0x2E0D9488) // Soft lagoon teal lower rim
+val LightGlassSheenTop = Color(0xA6FFFFFF)     // Bright water reflection sheen
+val LightOrbCyan = Color(0xFF38BDF8)
+val LightOrbIndigo = Color(0xFF67E8F9)
+val LightOrbAqua = Color(0xFF5EEAD4)
+val LightGlassCyan = Color(0xFF0284C7)         // High-contrast ocean cobalt
+val LightGlassSky = Color(0xFF0369A1)          // Deep marine blue
+val LightGlassViolet = Color(0xFF2563EB)       // Spring indigo accent
+val LightGlassMagenta = Color(0xFF0891B2)      // Lagoon cyan accent
+val LightGlassEmerald = Color(0xFF0D9488)      // Tidal teal
 val LightGlassAmber = Color(0xFFB45309)
-val LightGlassRose = Color(0xFFDC2626)
-val LightGlassTextPrimary = Color(0xFF111318)
-val LightGlassTextSecondary = Color(0xFF4B5563)
+val LightGlassRose = Color(0xFFE11D48)
+val LightGlassTextPrimary = Color(0xFF072138)
+val LightGlassTextSecondary = Color(0xFF3B637F)
 
 // Semantic aliases preserved for existing screens
 val AirBlue = GlassCyan
 val AirBlueDark = GlassCyan
-val AirBlueContainerLight = Color(0xFFD1FAE5)
-val AirBlueContainerDark = Color(0xFF0D2F28)
+val AirBlueContainerLight = Color(0xFFE0F2FE)
+val AirBlueContainerDark = Color(0xFF082F49)
 
 val AirTeal = GlassEmerald
 val AirTealDark = GlassEmerald
-val AirTealContainerLight = Color(0xFFDDF6EC)
-val AirTealContainerDark = Color(0xFF0B3226)
+val AirTealContainerLight = Color(0xFFCCFBF1)
+val AirTealContainerDark = Color(0xFF0B3A3A)
 
 val AirAmber = Color(0xFFD97706)
 val AirAmberDark = GlassAmber
-val AirAmberContainerLight = Color(0xFFFFEDD5)
-val AirAmberContainerDark = Color(0xFF3E2610)
+val AirAmberContainerLight = Color(0xFFFEF3C7)
+val AirAmberContainerDark = Color(0xFF3E2E0C)
 
-val AirRed = Color(0xFFDC2626)
+val AirRed = Color(0xFFE11D48)
 val AirRedDark = GlassRose
-val AirRedContainerLight = Color(0xFFFEE2E2)
-val AirRedContainerDark = Color(0xFF42141B)
+val AirRedContainerLight = Color(0xFFFFE4E6)
+val AirRedContainerDark = Color(0xFF431222)
 
-// Light surfaces — Frosted Porcelain
+// Light surfaces — Crystal Water Glass
 val LightBackground = LightGlassBase
-val LightSurface = Color(0xD9FFFFFF)
-val LightSurfaceVariant = Color(0xFFECEAE3)
-val LightOutline = Color(0x55047857)
-val LightOutlineVariant = Color(0x2E4B5563)
+val LightSurface = Color(0xDEFFFFFF)
+val LightSurfaceVariant = Color(0xFFD8EEF8)
+val LightOutline = Color(0x550284C7)
+val LightOutlineVariant = Color(0x2E3B637F)
 val LightOnSurface = LightGlassTextPrimary
 val LightOnSurfaceVariant = LightGlassTextSecondary
 
-// Dark surfaces — Smoked Volcanic Obsidian
+// Dark surfaces — Abyssal Ocean Glass
 val DarkBackground = ObsidianBase
-val DarkSurface = Color(0xB8161A24)
-val DarkSurfaceVariant = Color(0xFF202533)
-val DarkOutline = Color(0x3D19E3B1)
-val DarkOutlineVariant = Color(0x1EFFFFFF)
+val DarkSurface = Color(0xBD09223A)
+val DarkSurfaceVariant = Color(0xFF103252)
+val DarkOutline = Color(0x4522D3EE)
+val DarkOutlineVariant = Color(0x228FB7CE)
 val DarkOnSurface = GlassTextPrimary
 val DarkOnSurfaceVariant = GlassTextSecondary
 
-// Drive Accent Palette (Galii signature accents)
+// Drive Accent Palette (Water Drive Live aquatic accents)
 val DriveAccents = listOf(
     GlassCyan,
-    GlassViolet,
     GlassSky,
-    GlassMagenta,
     GlassEmerald,
+    GlassViolet,
+    GlassMagenta,
     GlassAmber
 )

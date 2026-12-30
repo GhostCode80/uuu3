@@ -26,7 +26,8 @@ data class ActiveUploadSlot(
     val totalBytes: Long = 0L,
     val speedBps: Long = 0L,
     val stage: FileLifecycleStage = FileLifecycleStage.UPLOADING,
-    val startedAtMs: Long = System.currentTimeMillis()
+    val startedAtMs: Long = System.currentTimeMillis(),
+    val ownerId: String = ""
 ) {
     val progressFraction: Float
         get() = if (totalBytes > 0L) (uploadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
@@ -201,9 +202,16 @@ object UploadScheduler {
         fileIndex: Int = -1,
         fileName: String = "",
         maxSlotsOverride: Int? = null,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        ownerId: String = ""
     ): Boolean {
-        if (activeSlotMap.containsKey(fileRowId)) return true
+        val existingSlot = activeSlotMap[fileRowId]
+        if (existingSlot != null) {
+            if (ownerId.isNotEmpty() && existingSlot.ownerId.isNotEmpty() && existingSlot.ownerId != ownerId) {
+                return false
+            }
+            return true
+        }
         // Expire stale waiters (e.g. WorkManager delayed/cancelled jobs) so they can never starve the queue
         val staleCutoff = nowMs - MAX_WAITER_AGE_MS
         queuedSinceByFile.entries.removeAll { it.value < staleCutoff }
@@ -256,7 +264,8 @@ object UploadScheduler {
             infoHash = infoHash,
             fileIndex = fileIndex,
             fileName = fileName,
-            startedAtMs = nowMs
+            startedAtMs = nowMs,
+            ownerId = ownerId
         )
         BlackBoxLogger.logStructured(
             eventName = if (waitMs > 0L) DiagnosticEventNames.UPLOAD_QUEUE_WAIT_COMPLETED else DiagnosticEventNames.UPLOAD_SLOT_GRANTED,
@@ -282,7 +291,11 @@ object UploadScheduler {
     }
 
     @Synchronized
-    fun release(fileRowId: String) {
+    fun release(fileRowId: String, ownerId: String = "") {
+        val existingSlot = activeSlotMap[fileRowId] ?: return
+        if (ownerId.isNotEmpty() && existingSlot.ownerId.isNotEmpty() && existingSlot.ownerId != ownerId) {
+            return
+        }
         val removed = activeSlotMap.remove(fileRowId)
         if (removed != null) {
             BlackBoxLogger.logStructured(
@@ -803,12 +816,9 @@ object UploadScheduler {
 
     private fun computeEffectiveConcurrencyLocked(nowMs: Long): Int {
         if (memoryHardClampToOne && isMemoryThrottledLocked(nowMs)) return MIN_CONCURRENCY
+        val clamped = adaptiveCap.coerceIn(MIN_CONCURRENCY, configuredMax)
         val anyThrottle = isMemoryThrottledLocked(nowMs) || isServerThrottledLocked(nowMs) || isNetworkThrottledLocked(nowMs)
-        return if (anyThrottle) {
-            adaptiveCap.coerceIn(MIN_CONCURRENCY, configuredMax)
-        } else {
-            adaptiveCap.coerceIn(MIN_CONCURRENCY, configuredMax)
-        }
+        return if (anyThrottle) clamped.coerceAtMost(configuredMax) else clamped
     }
 
     private fun isNetworkThrottledLocked(nowMs: Long): Boolean = nowMs < networkThrottleUntilMs
