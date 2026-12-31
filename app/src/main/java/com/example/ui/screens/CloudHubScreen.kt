@@ -102,7 +102,10 @@ fun CloudHubScreen(
                         text = "Cloud",
                         style = MaterialTheme.typography.headlineSmall,
                         color = glass.textPrimary,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "$activeTransferCount queued • ${AutoSyncCoordinator.formatIntervalBadge(autoSyncState.intervalSeconds)}",

@@ -26,6 +26,9 @@ enum class RemoteVerificationState {
     /** Remote file is not yet visible in /api/list (possible async indexing lag after merge/delete). */
     VERIFICATION_PENDING,
 
+    /** Parent folder or remote file does not exist yet on TeraBox (errno=-9) — safe to create folder and upload. */
+    REMOTE_NOT_FOUND,
+
     /** Remote list API failed or confirmed a non-zero size mismatch against local bytes. */
     VERIFICATION_FAILED
 }
@@ -115,6 +118,18 @@ object TeraBoxVerification {
         val invalidHash = isInvalidNonHexHash(serverMd5Raw)
         val validServerMd5 = sanitizeMd5Hex(serverMd5Raw)
         val validLocalMd5 = sanitizeMd5Hex(localMd5)
+
+        if (listErrno == -9) {
+            return RemoteVerificationResult(
+                state = RemoteVerificationState.REMOTE_NOT_FOUND,
+                reason = "Folder does not exist yet on TeraBox (errno=-9) — safe to create and upload",
+                serverSize = -1L,
+                serverMd5 = "",
+                canDeleteLocal = false,
+                isConfirmedMatch = false,
+                md5WasInvalidFormat = false
+            )
+        }
 
         if (listErrno != 0) {
             return RemoteVerificationResult(

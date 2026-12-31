@@ -284,44 +284,46 @@ fun TransfersScreen(
                                     trailing = "${filteredQueue.size} ITEMS",
                                     modifier = Modifier.weight(1f)
                                 )
-                                if (eligibleIdenticalCount > 0 || isBulkVerifying) {
-                                    androidx.compose.material3.FilledTonalButton(
-                                        onClick = onBulkVerifyIdentical,
-                                        enabled = !isBulkVerifying && eligibleIdenticalCount > 0,
-                                        shape = RoundedCornerShape(12.dp),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .padding(end = 4.dp)
-                                            .testTag("bulk_verify_identical_button")
-                                    ) {
-                                        if (isBulkVerifying) {
-                                            androidx.compose.material3.CircularProgressIndicator(
-                                                modifier = Modifier.size(14.dp),
-                                                strokeWidth = 2.dp
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                "Verifying...",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                maxLines = 1
-                                            )
-                                        } else {
-                                            Icon(
-                                                Icons.Filled.Verified,
-                                                contentDescription = "Verify all identical files",
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                "Verify All Identical ($eligibleIdenticalCount)",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                maxLines = 1
-                                            )
-                                        }
+                                InfoIconButton(topic = HelpTopic.TRANSFER_QUEUE)
+                            }
+                            if (eligibleIdenticalCount > 0 || isBulkVerifying) {
+                                androidx.compose.material3.FilledTonalButton(
+                                    onClick = onBulkVerifyIdentical,
+                                    enabled = !isBulkVerifying && eligibleIdenticalCount > 0,
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("bulk_verify_identical_button")
+                                ) {
+                                    if (isBulkVerifying) {
+                                        androidx.compose.material3.CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            "Verifying...",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    } else {
+                                        Icon(
+                                            Icons.Filled.Verified,
+                                            contentDescription = "Verify all identical files",
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            "Verify All Identical ($eligibleIdenticalCount)",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
-                                InfoIconButton(topic = HelpTopic.TRANSFER_QUEUE)
                             }
                         }
                     }
@@ -428,7 +430,7 @@ fun TransfersScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = transfer.fileName,
+                        text = com.example.workers.UploadTaskKey.formatDisplayLabel(transfer),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -485,7 +487,7 @@ fun TransfersScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = transfer.fileName,
+                        text = com.example.workers.UploadTaskKey.formatDisplayLabel(transfer),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -597,7 +599,7 @@ private fun TransferRowCard(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = transfer.fileName,
+                        text = com.example.workers.UploadTaskKey.formatDisplayLabel(transfer),
                         style = MaterialTheme.typography.titleSmall,
                         color = glass.textPrimary,
                         maxLines = 1,

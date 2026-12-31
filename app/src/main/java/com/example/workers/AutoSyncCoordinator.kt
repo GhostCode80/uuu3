@@ -18,6 +18,7 @@ import com.example.protocol.DriveClientFactory
 import com.example.protocol.PathUtils
 import com.example.protocol.TeraBoxCloudProvider
 import com.example.torrent.CompletionClaimResult
+import com.example.torrent.StorageCapacityMonitor
 import com.example.torrent.TorrentCloudService
 import com.example.torrent.TorrentCompletionGuard
 import com.example.torrent.UploadCompletionDeduplicator
@@ -78,6 +79,7 @@ object AutoSyncCoordinator {
     const val DEFAULT_INTERVAL_SECONDS = 60
     const val MIN_BACKOFF_MS = 15_000L
     const val MAX_BACKOFF_MS = 10 * 60_000L
+    const val CURRENT_LAUNCH_SANITIZATION_VERSION = 1
 
     private val syncMutex = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -166,6 +168,92 @@ object AutoSyncCoordinator {
         }
     }
 
+    /**
+     * One-time launch sanitization after update:
+     * - Deduplicates pre-existing duplicate queued/failed upload rows using [UploadTaskKey].
+     * - Clears stale false `errno -9` conflict flags so uploads can auto-create folders and proceed.
+     */
+    suspend fun runLaunchSanitizationIfNeeded(context: Context): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        val app = context.applicationContext as? AirMountApp ?: return@withContext 0 to 0
+        val prefs = runCatching { app.preferencesRepository.preferences.first() }.getOrNull()
+            ?: return@withContext 0 to 0
+        if (prefs.launchSanitizationDoneVersion >= CURRENT_LAUNCH_SANITIZATION_VERSION) {
+            return@withContext 0 to 0
+        }
+        val db = app.database
+        var removedDupes = 0
+        var clearedConflicts = 0
+        runCatching {
+            val allTransfers = db.transferDao().getAllSync()
+            val duplicates = UploadTaskKey.selectDuplicateRowsToRemove(allTransfers)
+            for (dup in duplicates) {
+                db.transferDao().delete(dup)
+                removedDupes++
+            }
+            val remaining = allTransfers - duplicates.toSet()
+            val falseMinus9FileIds = mutableSetOf<String>()
+            val falseMinus9TargetPaths = mutableSetOf<String>()
+            for (tx in remaining) {
+                if (UploadTaskKey.isFalseErrnoMinus9Conflict(tx)) {
+                    falseMinus9FileIds.add(tx.id.removePrefix("tx_").removePrefix("up_"))
+                    if (tx.targetPath.isNotBlank()) {
+                        falseMinus9TargetPaths.add(tx.targetPath)
+                    }
+                    if (tx.statusEnum == TransferStatus.FAILED) {
+                        db.transferDao().upsert(
+                            tx.copy(
+                                status = TransferStatus.QUEUED.name,
+                                errorMessage = "",
+                                updatedAtMs = System.currentTimeMillis()
+                            )
+                        )
+                        clearedConflicts++
+                    }
+                }
+            }
+            // Clear false errno -9 conflict flags on torrent_files rows matching affected transfers
+            if (falseMinus9FileIds.isNotEmpty() || falseMinus9TargetPaths.isNotEmpty()) {
+                val torrents = db.torrentDao().getAllSync()
+                for (t in torrents) {
+                    val files = db.torrentFileDao().getForTorrentSync(t.id)
+                    for (f in files) {
+                        val matchesId = f.id in falseMinus9FileIds
+                        val matchesPath = f.remotePath.isNotBlank() && f.remotePath in falseMinus9TargetPaths
+                        if (f.remoteConflict && (matchesId || matchesPath)) {
+                            db.torrentFileDao().resetQuarantine(f.id)
+                            clearedConflicts++
+                        }
+                    }
+                }
+            }
+            app.preferencesRepository.setLaunchSanitizationDoneVersion(CURRENT_LAUNCH_SANITIZATION_VERSION)
+            if (removedDupes > 0 || clearedConflicts > 0) {
+                AppEventLogger.info(
+                    EventCategory.UPLOAD_SCHEDULER,
+                    "[LAUNCH_SANITIZE] removedDupes=$removedDupes clearedErrnoMinus9=$clearedConflicts"
+                )
+            }
+        }
+        removedDupes to clearedConflicts
+    }
+
+    /**
+     * Evaluates whether a verified `LOCAL_DELETE_PENDING` sandbox file can be safely deleted now.
+     * Strictly protects Local Vault files (`downloadToCloud == false`).
+     */
+    internal fun shouldSweepVerifiedLocalFile(
+        downloadToCloud: Boolean,
+        isVerifiedUploaded: Boolean,
+        torrentState: TorrentState,
+        adjacentUnfinishedCount: Int,
+        handleAllowsDelete: Boolean
+    ): Boolean {
+        if (!downloadToCloud || !isVerifiedUploaded) return false
+        if (torrentState == TorrentState.COMPLETED || torrentState == TorrentState.PAUSED) return true
+        if (adjacentUnfinishedCount == 0) return true
+        return handleAllowsDelete
+    }
+
     private suspend fun hasPendingSyncWork(app: AirMountApp): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val db = app.database
@@ -207,6 +295,29 @@ object AutoSyncCoordinator {
             val db = app.database
             val prefs = app.preferencesRepository.preferences.first()
             _state.value = _state.value.copy(intervalSeconds = prefs.autoSyncIntervalSeconds)
+
+            // Enforce real physical device storage (StatFs) with configurable OS safety reserve + 512 MB hysteresis
+            val sandboxDir = File(app.filesDir, "torrents")
+            val sandboxCapBytes = prefs.torrentSandboxCapMb.toLong().coerceAtLeast(1024L) * 1024L * 1024L
+            val wasLowStoragePaused = StorageCapacityMonitor.isLowRealStoragePaused()
+            val storageSnap = StorageCapacityMonitor.refresh(
+                sandboxDir = sandboxDir,
+                sandboxCapBytes = sandboxCapBytes,
+                osSafetyReserveMb = prefs.osSafetyReserveMb
+            )
+            if (storageSnap.isLowRealStoragePaused && !wasLowStoragePaused) {
+                TorrentCloudService.sendAction(app, TorrentCloudService.ACTION_PAUSE_LOW_REAL_STORAGE)
+                AppEventLogger.warn(
+                    EventCategory.STORAGE,
+                    "[PAUSE_LOW_REAL_STORAGE] free=${StorageCapacityMonitor.formatGb(storageSnap.realDeviceFreeBytes)} <= reserve=${StorageCapacityMonitor.formatGb(storageSnap.osSafetyReserveBytes)}"
+                )
+            } else if (!storageSnap.isLowRealStoragePaused && wasLowStoragePaused) {
+                TorrentCloudService.sendAction(app, TorrentCloudService.ACTION_RESUME_LOW_REAL_STORAGE)
+                AppEventLogger.info(
+                    EventCategory.STORAGE,
+                    "[RESUME_LOW_REAL_STORAGE] free=${StorageCapacityMonitor.formatGb(storageSnap.realDeviceFreeBytes)} >= resumeThreshold=${StorageCapacityMonitor.formatGb(storageSnap.resumeThresholdBytes)}"
+                )
+            }
 
             val skipRemoteForBackoff = !forceRemoteRefresh && startedMs < _state.value.backoffUntilMs
             val torrents = db.torrentDao().getAllSync()
@@ -252,6 +363,48 @@ object AutoSyncCoordinator {
                     val actualLocalBytes = if (localExists && localFile != null) localFile.length() else -1L
                     val localComplete = localFile != null && localExists &&
                         TorrentCompletionGuard.isFilePhysicallyComplete(actualLocalBytes, f.sizeBytes, localExists)
+
+                    // Deferred Cleanup Sweeper: reclaim stuck LOCAL_DELETE_PENDING verified sandbox files (never Local Vault!)
+                    if (torrent.downloadToCloud && f.isUploadVerifiedOrLater && !f.localDeleted &&
+                        f.stageEnum in setOf(FileLifecycleStage.LOCAL_DELETE_PENDING, FileLifecycleStage.REMOTE_VERIFIED)
+                    ) {
+                        val otherUnfinished = unfinishedIndices - f.fileIndex
+                        val canDeleteNow = !localExists || shouldSweepVerifiedLocalFile(
+                            downloadToCloud = torrent.downloadToCloud,
+                            isVerifiedUploaded = f.isUploadVerifiedOrLater,
+                            torrentState = torrent.stateEnum,
+                            adjacentUnfinishedCount = otherUnfinished.size,
+                            handleAllowsDelete = TorrentCloudService.canSafelyDeleteLocalFile(hash, f.fileIndex, otherUnfinished)
+                        )
+                        if (canDeleteNow && (prefs.autoUploadDeleteAfter || storageSnap.isLowRealStoragePaused)) {
+                            var localGone = !localExists
+                            if (!localGone && localFile != null) {
+                                TorrentCloudService.prepareHandleForLocalDelete(hash, f.fileIndex)
+                                val deleted = runCatching { localFile.delete() }.getOrDefault(false)
+                                localGone = deleted || !localFile.exists()
+                                if (localGone) {
+                                    cleanedLocal++
+                                    if (torrent.saveDir.isNotBlank()) {
+                                        TorrentCloudService.pruneEmptySubfoldersStatic(localFile, File(torrent.saveDir))
+                                    }
+                                }
+                            }
+                            if (localGone) {
+                                db.torrentFileDao().markUploadedAndDeleted(
+                                    id = f.id,
+                                    deleted = true,
+                                    stage = FileLifecycleStage.COMPLETED.name,
+                                    remotePath = f.remotePath
+                                )
+                                BlackBoxLogger.logFileOp(
+                                    "DEFERRED_CLEANUP_SWEPT",
+                                    f.relativePath,
+                                    "reclaimed=${f.sizeBytes}B torrentState=${torrent.stateEnum.name}"
+                                )
+                                continue
+                            }
+                        }
+                    }
 
                     // Step 2: Batched parent-folder remote /api/list verification + SAFE_DELETE (never Local Vault!)
                     if (torrent.downloadToCloud && teraBox != null && drive != null &&

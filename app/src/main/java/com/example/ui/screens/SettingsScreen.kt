@@ -241,6 +241,8 @@ fun SettingsScreen(
     onOpenNotifications: () -> Unit = {},
     onOpenStorageMonitor: () -> Unit = {},
     onAutoSyncIntervalChange: (Int) -> Unit = {},
+    onOsSafetyReserveMbChange: (Int) -> Unit = {},
+    onDownloadAllAtOnceChange: (Boolean) -> Unit = {},
     onAnimationsEnabledChange: (Boolean) -> Unit = {},
     onNotificationPrefsChange: (downloads: Boolean, uploads: Boolean, storageWarnings: Boolean, recovery: Boolean) -> Unit = { _, _, _, _ -> },
     modifier: Modifier = Modifier
@@ -415,6 +417,8 @@ fun SettingsScreen(
                             onMaxConcurrentUploadsChange = onMaxConcurrentUploadsChange,
                             onUploadBandwidthLimitChange = onUploadBandwidthLimitChange,
                             onAutoSyncIntervalChange = onAutoSyncIntervalChange,
+                            onOsSafetyReserveMbChange = onOsSafetyReserveMbChange,
+                            onDownloadAllAtOnceChange = onDownloadAllAtOnceChange,
                             onUplinkGuardChange = onUplinkGuardChange,
                             onAutoReplaceIncompleteChange = onAutoReplaceIncompleteChange,
                             onAutoVerifyIdenticalChange = onAutoVerifyIdenticalChange,
@@ -1240,6 +1244,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.cloudUploadContent(
     onMaxConcurrentUploadsChange: (Int) -> Unit,
     onUploadBandwidthLimitChange: (Int) -> Unit,
     onAutoSyncIntervalChange: (Int) -> Unit,
+    onOsSafetyReserveMbChange: (Int) -> Unit,
+    onDownloadAllAtOnceChange: (Boolean) -> Unit,
     onUplinkGuardChange: (Boolean) -> Unit,
     onAutoReplaceIncompleteChange: (Boolean) -> Unit,
     onAutoVerifyIdenticalChange: (Boolean) -> Unit,
@@ -1450,6 +1456,68 @@ private fun androidx.compose.foundation.lazy.LazyListScope.cloudUploadContent(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+
+    item(key = "os_safety_reserve_and_dl_mode_card") {
+        Card(
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "OS Safety Reserve (Real Device Free Space)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "Downloads pause automatically if actual phone storage hits this reserve, and resume after freeing 512 MB above it.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        com.example.torrent.StorageCapacityMonitor.OS_SAFETY_RESERVE_PRESETS_MB.forEach { mb ->
+                            val label = String.format("%.1f GB", mb / 1024.0)
+                            FilterChip(
+                                selected = prefs.osSafetyReserveMb == mb,
+                                onClick = { onOsSafetyReserveMbChange(mb) },
+                                label = { Text(label, maxLines = 1, softWrap = false) },
+                                modifier = Modifier.testTag("os_reserve_chip_$mb")
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            "Download All at Once (qBittorrent Style)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "OFF keeps Sequential as default. Bounded automatically by real usable phone storage.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = prefs.downloadAllAtOnceDefault,
+                        onCheckedChange = onDownloadAllAtOnceChange,
+                        modifier = Modifier.testTag("download_all_at_once_switch")
+                    )
                 }
             }
         }

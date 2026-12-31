@@ -373,7 +373,7 @@ class TeraBoxCloudProvider(
                 }
                 errno == -8 -> MergeValidationResult(MergeResponseVerdict.ALREADY_EXISTS_MINUS_8, -8, detail = "path already exists")
                 errno == 31355 -> MergeValidationResult(MergeResponseVerdict.SESSION_EXPIRED_31355, 31355, detail = "session expired/invalid")
-                errno == 4000020 || errno == 4000023 || errno == -6 || errno == 105 ->
+                errno == 4000020 || errno == 4000023 || errno == 460030 || errno == -6 || errno == 105 ->
                     MergeValidationResult(MergeResponseVerdict.TOKEN_REFRESH_RETRY, errno, detail = "token/rate errno=$errno")
                 else -> MergeValidationResult(MergeResponseVerdict.FATAL_ERRNO, errno, detail = "errno=$errno")
             }
@@ -503,8 +503,62 @@ class TeraBoxCloudProvider(
             }
         }
 
+        private val TERABOX_HOST_SUFFIXES = listOf(
+            "terabox.com",
+            "1024tera.com",
+            "teraboxapp.com",
+            "teraboxcdn.com",
+            "nephobox.com",
+            "momerybox.com",
+            "tibibox.com",
+            "freeterabox.com",
+            "mirrobox.com"
+        )
+
+        /**
+         * Normalizes any TeraBox upload host or server URL to strict `https://`.
+         * Prevents Android Network Security Policy `UnknownServiceException: CLEARTEXT`
+         * failures on hosts such as `http://dm2-cdata.terabox.com` or `http://kul-cdata.terabox.com`.
+         */
+        private fun isLoopbackHost(rawUrl: String): Boolean {
+            val host = runCatching { java.net.URI(rawUrl).host?.lowercase().orEmpty() }.getOrDefault("")
+            return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+        }
+
+        internal fun normalizeHttpsUploadHost(raw: String): String {
+            val trimmed = raw.trim().trimEnd('/')
+            if (trimmed.isBlank()) return ""
+            return when {
+                trimmed.startsWith("https://", ignoreCase = true) -> "https://" + trimmed.substring(8)
+                trimmed.startsWith("http://", ignoreCase = true) -> {
+                    if (isLoopbackHost(trimmed)) trimmed else "https://" + trimmed.substring(7)
+                }
+                trimmed.startsWith("//") -> "https:$trimmed"
+                else -> "https://$trimmed"
+            }
+        }
+
+        internal fun isTeraBoxDomain(host: String): Boolean {
+            val h = host.lowercase()
+            return TERABOX_HOST_SUFFIXES.any { h == it || h.endsWith(".$it") }
+        }
+
+        internal val httpsUpgradeInterceptor: okhttp3.Interceptor = okhttp3.Interceptor { chain ->
+            val req = chain.request()
+            val url = req.url
+            val upgraded = if (url.scheme.equals("http", ignoreCase = true) && isTeraBoxDomain(url.host)) {
+                val httpsUrl = url.newBuilder().scheme("https").port(443).build()
+                req.newBuilder().url(httpsUrl).build()
+            } else {
+                req
+            }
+            chain.proceed(upgraded)
+        }
+
         private val sharedClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
+                .addInterceptor(httpsUpgradeInterceptor)
+                .addNetworkInterceptor(httpsUpgradeInterceptor)
                 .eventListenerFactory(telemetryEventListenerFactory)
                 .connectionPool(okhttp3.ConnectionPool(4, 30, TimeUnit.SECONDS))
                 .connectTimeout(45, TimeUnit.SECONDS)
@@ -712,8 +766,8 @@ class TeraBoxCloudProvider(
                     }
                     val json = JSONObject(body)
                     val errno = json.optInt("errno", 0)
-                    // Refresh jsToken/bdstoken once if TeraBox requests renewal or rejects CSRF (including blank initial jsToken)
-                    if (errno == 4000020 || errno == 4000023 || errno == -6 || errno == 105) {
+                    // Refresh jsToken/bdstoken once if TeraBox requests renewal or rejects CSRF (including 460030 and blank initial jsToken)
+                    if (errno == 4000020 || errno == 4000023 || errno == 460030 || errno == -6 || errno == 105) {
                         val (freshJs, freshBds) = ensureTokens(host, forceRefresh = true)
                         if (freshJs != jsToken || freshBds != bdstoken) {
                             val retryReq = buildRequest(host, freshJs, freshBds)
@@ -723,7 +777,7 @@ class TeraBoxCloudProvider(
                                     val retryJson = runCatching { JSONObject(retryBody) }.getOrNull()
                                     if (retryJson != null) {
                                         val retryErrno = retryJson.optInt("errno", 0)
-                                        if (retryErrno != -6 && retryErrno != 105 && retryErrno != 400141) {
+                                        if (retryErrno != -6 && retryErrno != 105 && retryErrno != 400141 && retryErrno != 460030) {
                                             resolvedHost = host
                                             return@withContext host to retryJson
                                         }
@@ -735,7 +789,7 @@ class TeraBoxCloudProvider(
                         }
                     }
                     // If auth/CSRF error on first mirror, try next mirror before giving up
-                    if (errno == -6 || errno == 105 || errno == 400141) {
+                    if (errno == -6 || errno == 105 || errno == 400141 || errno == 460030) {
                         lastError = IllegalStateException(describeErrno(errno, host))
                         continue
                     }
@@ -758,7 +812,7 @@ class TeraBoxCloudProvider(
         -8 -> "File or folder already exists (errno -8)."
         105 -> "CSRF/jsToken missing or rejected (errno 105). Re-login or paste jsToken in Import tab."
         400141, 9019 -> "Verification/captcha required — open 'Browse in Web' on T: to verify your session."
-        4000020, 4000023 -> "jsToken expired — please refresh your TeraBox login."
+        4000020, 4000023, 460030 -> "Session/jsToken expired (errno $errno) — refreshing TeraBox session tokens automatically."
         31355 -> "TeraBox merge/upload session invalidated (errno 31355) — verifying remote metadata before restarting."
         else -> "TeraBox API error ($errno) on $host."
     }
@@ -849,7 +903,7 @@ class TeraBoxCloudProvider(
     override fun describeError(errno: Int): String = describeErrno(errno, resolvedHost)
 
     override fun isAuthErrno(errno: Int): Boolean =
-        errno == -6 || errno == 105 || errno == 400141 || errno == 9019 || errno == 4000020 || errno == 4000023
+        errno == -6 || errno == 105 || errno == 400141 || errno == 9019 || errno == 4000020 || errno == 4000023 || errno == 460030
 
     override suspend fun lookupRemoteFile(fullPath: String): Pair<Int, RemoteFile?> = withContext(Dispatchers.IO) {
         if (cookieHeader.isBlank()) return@withContext -6 to null
@@ -2577,17 +2631,13 @@ class TeraBoxCloudProvider(
             call.execute().use { resp ->
                 val json = JSONObject(readBoundedResponseText(resp))
                 buildList {
-                    val primary = json.optString("host")
-                    if (primary.isNotBlank()) add("https://$primary")
+                    val primary = normalizeHttpsUploadHost(json.optString("host"))
+                    if (primary.isNotBlank()) add(primary)
                     val servers = json.optJSONArray("servers")
                     if (servers != null) {
                         for (i in 0 until servers.length()) {
                             val srv = servers.optJSONObject(i)?.optString("server").orEmpty()
-                            val normalized = when {
-                                srv.isBlank() -> ""
-                                srv.startsWith("http") -> srv.trimEnd('/')
-                                else -> "https://${srv.trimEnd('/')}"
-                            }
+                            val normalized = normalizeHttpsUploadHost(srv)
                             if (normalized.isNotBlank() && !contains(normalized)) add(normalized)
                         }
                     }
@@ -2676,6 +2726,7 @@ class TeraBoxCloudProvider(
             }
             RemoteVerificationState.METADATA_UNAVAILABLE,
             RemoteVerificationState.VERIFICATION_PENDING,
+            RemoteVerificationState.REMOTE_NOT_FOUND,
             RemoteVerificationState.SIZE_MATCH_ONLY -> {
                 throw IllegalStateException("TeraBox post-commit ${vr.state.name}: ${vr.reason} — keeping local file")
             }

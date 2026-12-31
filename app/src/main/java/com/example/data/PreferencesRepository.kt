@@ -143,6 +143,9 @@ class PreferencesRepository(private val context: Context) {
         val DIAG_DETAIL_LEVEL = stringPreferencesKey("diag_detail_level")
         val DIAG_MAX_STORAGE_MB = intPreferencesKey("diag_max_storage_mb")
         val AUTO_SYNC_INTERVAL_SEC = intPreferencesKey("auto_sync_interval_sec")
+        val OS_SAFETY_RESERVE_MB = intPreferencesKey("os_safety_reserve_mb")
+        val DOWNLOAD_ALL_AT_ONCE_DEFAULT = booleanPreferencesKey("download_all_at_once_default")
+        val LAUNCH_SANITIZATION_DONE_VERSION = intPreferencesKey("launch_sanitization_done_version")
     }
 
     val preferences: Flow<AppPreferences> = context.airMountPrefs.data.map { prefs ->
@@ -281,7 +284,13 @@ class PreferencesRepository(private val context: Context) {
             diagMaxStorageMb = (prefs[Keys.DIAG_MAX_STORAGE_MB] ?: 15).coerceIn(15, 50),
             autoSyncIntervalSeconds = (prefs[Keys.AUTO_SYNC_INTERVAL_SEC] ?: 60).let {
                 if (it in setOf(0, 30, 60, 300)) it else 60
-            }
+            },
+            osSafetyReserveMb = com.example.torrent.StorageCapacityMonitor.normalizeReserveMb(
+                prefs[Keys.OS_SAFETY_RESERVE_MB]
+                    ?: com.example.torrent.StorageCapacityMonitor.DEFAULT_OS_SAFETY_RESERVE_MB
+            ),
+            downloadAllAtOnceDefault = prefs[Keys.DOWNLOAD_ALL_AT_ONCE_DEFAULT] ?: false,
+            launchSanitizationDoneVersion = prefs[Keys.LAUNCH_SANITIZATION_DONE_VERSION] ?: 0
         )
     }
 
@@ -788,6 +797,25 @@ class PreferencesRepository(private val context: Context) {
         val allowed = if (seconds in setOf(0, 30, 60, 300)) seconds else 60
         context.airMountPrefs.edit {
             it[Keys.AUTO_SYNC_INTERVAL_SEC] = allowed
+        }
+    }
+
+    suspend fun setOsSafetyReserveMb(mb: Int) {
+        val normalized = com.example.torrent.StorageCapacityMonitor.normalizeReserveMb(mb)
+        context.airMountPrefs.edit {
+            it[Keys.OS_SAFETY_RESERVE_MB] = normalized
+        }
+    }
+
+    suspend fun setDownloadAllAtOnceDefault(enabled: Boolean) {
+        context.airMountPrefs.edit {
+            it[Keys.DOWNLOAD_ALL_AT_ONCE_DEFAULT] = enabled
+        }
+    }
+
+    suspend fun setLaunchSanitizationDoneVersion(version: Int) {
+        context.airMountPrefs.edit {
+            it[Keys.LAUNCH_SANITIZATION_DONE_VERSION] = version
         }
     }
 }

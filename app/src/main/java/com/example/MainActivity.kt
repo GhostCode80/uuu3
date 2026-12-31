@@ -636,6 +636,8 @@ private fun AirMountRoot(
                             showStorageMonitorOverlay = true
                         },
                         onAutoSyncIntervalChange = { viewModel.updateAutoSyncIntervalSeconds(it) },
+                        onOsSafetyReserveMbChange = { viewModel.updateOsSafetyReserveMb(it) },
+                        onDownloadAllAtOnceChange = { viewModel.updateDownloadAllAtOnceDefault(it) },
                         onAnimationsEnabledChange = { viewModel.updateAnimationsEnabled(it) },
                         onNotificationPrefsChange = { dl, ul, st, rec ->
                             viewModel.updateNotificationPreferences(dl, ul, st, rec)

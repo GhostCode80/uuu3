@@ -58,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -402,13 +403,18 @@ private fun DrivesHeroCard(
                     Text(
                         text = "Water Drive Live",
                         style = MaterialTheme.typography.headlineSmall,
-                        color = Color.White
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = "TeraBox Google Login • Magnet & .torrent • Cloud Mount",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.82f)
+                        color = Color.White.copy(alpha = 0.82f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Surface(
@@ -433,7 +439,9 @@ private fun DrivesHeroCard(
                         Text(
                             text = "Files",
                             style = MaterialTheme.typography.labelMedium,
-                            color = Color.White
+                            color = Color.White,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -446,6 +454,41 @@ private fun DrivesHeroCard(
                 HeroStatTile("Mounted", "$mountedCount / $totalCount", Modifier.weight(1f))
                 HeroStatTile("Cache", formatBytes(cacheBytes), Modifier.weight(1f))
                 HeroStatTile("Queue", "$activeTransfers active", Modifier.weight(1f))
+            }
+            val realStorage by com.example.torrent.StorageCapacityMonitor.snapshot.collectAsStateWithLifecycle()
+            if (realStorage.realDeviceFreeBytes > 0L || realStorage.sandboxCapBytes > 0L) {
+                Spacer(Modifier.height(10.dp))
+                val realFreeText = if (realStorage.realDeviceFreeBytes > 0L) {
+                    com.example.torrent.StorageCapacityMonitor.formatGb(realStorage.realDeviceFreeBytes)
+                } else "—"
+                val sandboxLimitText = com.example.torrent.StorageCapacityMonitor.formatGb(
+                    realStorage.effectiveSandboxLimitBytes.takeIf { it > 0L } ?: realStorage.sandboxCapBytes
+                )
+                val sandboxUsedText = com.example.torrent.StorageCapacityMonitor.formatGb(realStorage.sandboxUsedBytes)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Phone Free: $realFreeText" + if (realStorage.isLowRealStoragePaused) " (Paused)" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (realStorage.isLowRealStoragePaused) Color(0xFFFFD166) else Color.White.copy(alpha = 0.88f),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Sandbox: $sandboxUsedText / $sandboxLimitText" + if (realStorage.isCappedByDeviceStorage) " (Capped)" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (realStorage.isCappedByDeviceStorage) Color(0xFFFFD166) else Color.White.copy(alpha = 0.88f),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }

@@ -194,7 +194,7 @@ class RemoteConflictCoordinator(
             torrent != null && file != null -> IdenticalSourceType.TORRENT_SANDBOX
             isLocalVaultTransfer(transfer) -> IdenticalSourceType.LOCAL_VAULT
             isExplicitNonTorrent -> IdenticalSourceType.OTHER_SOURCE
-            else -> return Result.failure(IllegalStateException("Associated torrent record not found"))
+            else -> IdenticalSourceType.OTHER_SOURCE
         }
 
         if (sourceType == IdenticalSourceType.TORRENT_SANDBOX && (torrent == null || file == null)) {
@@ -328,11 +328,8 @@ class RemoteConflictCoordinator(
         var enqueueAfterUnlock: UploadEnqueueRequest? = null
         val result = withTaskLock(transferId, ConflictActionPhase.RESOLVING) { owner, token, ctx ->
             val file = ctx.file
-                ?: return@withTaskLock failWithoutReset(
-                    transferId,
-                    "Replace is only supported for torrent sandbox upload tasks"
-                )
-            if (!ctx.localFile.exists() || (ctx.localFile.length() == 0L && file.sizeBytes > 0L)) {
+            val hasLocalFile = ctx.localFile.path.isNotBlank() && ctx.localFile.exists()
+            if (file != null && (!hasLocalFile || (ctx.localFile.length() == 0L && file.sizeBytes > 0L))) {
                 val msg = "Cannot replace: local file is missing or empty (${file.fileName})"
                 setUiState(transferId, ConflictActionPhase.IDLE, feedback = msg, feedbackIsError = true)
                 return@withTaskLock ConflictResolutionResult.Error(msg)
@@ -352,13 +349,13 @@ class RemoteConflictCoordinator(
                             "Failed to verify remote file before replacement: ${e.message ?: "network error"}"
                         )
                     }
-                if (lookupErrno != 0) {
+                if (lookupErrno != 0 && lookupErrno != -9) {
                     val isAuth = ops.isAuthErrno(lookupErrno)
                     val msg = ops.describeError(lookupErrno)
                     return@withRemotePathLock failWithoutReset(transferId, msg, isAuth)
                 }
 
-                if (existing != null) {
+                if (lookupErrno == 0 && existing != null) {
                     when (val del = ops.deleteRemoteFileAndVerify(ctx.remotePath)) {
                         is RemoteDeleteVerification.ConfirmedDeleted -> {
                             BlackBoxLogger.logFileOp("CONFLICT_REPLACE_DELETED", ctx.remotePath, "verified via /api/list")
@@ -381,20 +378,39 @@ class RemoteConflictCoordinator(
 
                 TeraBoxSessionTracker.invalidatePath(ctx.drive.id, ctx.remotePath)
                 ops.invalidateCachesForFile(ctx.remotePath)
-                val req = resetExistingTaskAndPrepareEnqueue(owner, token, ctx)
-                if (req == null) {
-                    return@withRemotePathLock failWithoutReset(
-                        transferId,
-                        "Upload lock was taken over by another worker — please retry"
+                if (ctx.torrent != null && file != null) {
+                    val req = resetExistingTaskAndPrepareEnqueue(owner, token, ctx)
+                    if (req == null) {
+                        return@withRemotePathLock failWithoutReset(
+                            transferId,
+                            "Upload lock was taken over by another worker — please retry"
+                        )
+                    }
+                    enqueueAfterUnlock = req
+                } else {
+                    val updated = db.transferDao().updateProgressWithFence(
+                        id = ctx.transfer.id,
+                        owner = owner,
+                        fencingToken = token,
+                        status = TransferStatus.QUEUED.name,
+                        transferred = 0L,
+                        total = ctx.expectedLocalSize,
+                        speed = 0L,
+                        error = ""
                     )
+                    if (updated == 0) {
+                        return@withRemotePathLock failWithoutReset(
+                            transferId,
+                            "Upload lock was taken over by another worker — please retry"
+                        )
+                    }
                 }
-                enqueueAfterUnlock = req
-                val msg = if (existing != null) {
+                val msg = if (existing != null && lookupErrno == 0) {
                     "Remote file deleted & verified. Restarting upload..."
                 } else {
-                    "Remote file already absent. Restarting upload..."
+                    "Remote file/folder absent — queued cleanly for upload."
                 }
-                AppEventLogger.info(EventCategory.CLOUD, "$msg (${file.fileName})")
+                AppEventLogger.info(EventCategory.CLOUD, "$msg (${file?.fileName ?: ctx.transfer.fileName})")
                 setUiState(transferId, ConflictActionPhase.IDLE, conflict = null, feedback = msg, feedbackIsError = false)
                 ConflictResolutionResult.ReplacedAndQueued(msg)
             }
@@ -411,12 +427,6 @@ class RemoteConflictCoordinator(
         return withTaskLock(transferId, ConflictActionPhase.DELETING_REMOTE) { owner, token, ctx ->
             val torrent = ctx.torrent
             val file = ctx.file
-            if (torrent == null || file == null) {
-                return@withTaskLock failWithoutReset(
-                    transferId,
-                    "Remote-only delete is only supported for torrent sandbox upload tasks"
-                )
-            }
             val ops = operationsFactory(ctx.drive)
                 ?: return@withTaskLock failWithoutReset(
                     transferId,
@@ -427,17 +437,19 @@ class RemoteConflictCoordinator(
                 ops.invalidateCachesForFile(ctx.remotePath)
                 val (lookupErrno, existing) = runCatching { ops.lookupRemoteFile(ctx.remotePath) }
                     .getOrDefault(0 to null)
-                if (lookupErrno == 0 && existing == null) {
+                if ((lookupErrno == 0 && existing == null) || lookupErrno == -9) {
                     TeraBoxSessionTracker.invalidatePath(ctx.drive.id, ctx.remotePath)
-                    val deletedMsg = "Remote file already absent. Local file kept — tap Retry to upload."
+                    val deletedMsg = "Remote file/folder already absent. Local file kept — tap Retry to upload."
                     db.withTransaction {
-                        db.uploadCheckpointDao().deleteById(file.id)
-                        db.torrentFileDao().resetQuarantine(file.id)
-                        db.torrentFileDao().updateUploadedBytes(file.id, 0L)
-                        db.torrentTaskLedgerDao().updateStatus(
-                            id = "${torrent.infoHash.lowercase()}::${file.fileIndex}",
-                            status = LedgerFileStatus.PENDING.name
-                        )
+                        if (torrent != null && file != null) {
+                            db.uploadCheckpointDao().deleteById(file.id)
+                            db.torrentFileDao().resetQuarantine(file.id)
+                            db.torrentFileDao().updateUploadedBytes(file.id, 0L)
+                            db.torrentTaskLedgerDao().updateStatus(
+                                id = "${torrent.infoHash.lowercase()}::${file.fileIndex}",
+                                status = LedgerFileStatus.PENDING.name
+                            )
+                        }
                         db.transferDao().updateProgressWithFence(
                             id = ctx.transfer.id,
                             owner = owner,
@@ -459,13 +471,15 @@ class RemoteConflictCoordinator(
                         ops.invalidateCachesForFile(ctx.remotePath)
                         val deletedMsg = "Remote file deleted. Local file kept — tap Retry to upload."
                         db.withTransaction {
-                            db.uploadCheckpointDao().deleteById(file.id)
-                            db.torrentFileDao().resetQuarantine(file.id)
-                            db.torrentFileDao().updateUploadedBytes(file.id, 0L)
-                            db.torrentTaskLedgerDao().updateStatus(
-                                id = "${torrent.infoHash.lowercase()}::${file.fileIndex}",
-                                status = LedgerFileStatus.PENDING.name
-                            )
+                            if (torrent != null && file != null) {
+                                db.uploadCheckpointDao().deleteById(file.id)
+                                db.torrentFileDao().resetQuarantine(file.id)
+                                db.torrentFileDao().updateUploadedBytes(file.id, 0L)
+                                db.torrentTaskLedgerDao().updateStatus(
+                                    id = "${torrent.infoHash.lowercase()}::${file.fileIndex}",
+                                    status = LedgerFileStatus.PENDING.name
+                                )
+                            }
                             db.transferDao().updateProgressWithFence(
                                 id = ctx.transfer.id,
                                 owner = owner,
@@ -478,7 +492,7 @@ class RemoteConflictCoordinator(
                             )
                         }
                         BlackBoxLogger.logFileOp("CONFLICT_REMOTE_ONLY_DELETED", ctx.remotePath, "local retained at ${ctx.localFile.absolutePath}")
-                        AppEventLogger.info(EventCategory.CLOUD, "Deleted remote copy of ${file.fileName}; local file retained for retry")
+                        AppEventLogger.info(EventCategory.CLOUD, "Deleted remote copy of ${file?.fileName ?: ctx.transfer.fileName}; local file retained for retry")
                         setUiState(transferId, ConflictActionPhase.IDLE, conflict = null, feedback = deletedMsg, feedbackIsError = false)
                         ConflictResolutionResult.RemoteDeleted(deletedMsg)
                     }
@@ -541,7 +555,7 @@ class RemoteConflictCoordinator(
                     return@withTaskLock ConflictResolutionResult.Error(uncertain.reason)
                 }
 
-            if (lookupErrno != 0) {
+            if (lookupErrno != 0 && lookupErrno != -9) {
                 val isAuth = ops.isAuthErrno(lookupErrno)
                 val msg = ops.describeError(lookupErrno)
                 val uncertain = RemoteConflictInfo.classify(
@@ -556,7 +570,7 @@ class RemoteConflictCoordinator(
                 return@withTaskLock ConflictResolutionResult.Error(msg, isAuthError = isAuth)
             }
 
-            if (existing == null) {
+            if (lookupErrno == -9 || existing == null) {
                 val req = resetExistingTaskAndPrepareEnqueue(owner, token, ctx, clearCheckpoint = false)
                 if (req == null) {
                     return@withTaskLock failWithoutReset(transferId, "Upload lock was taken over — please retry")
@@ -689,6 +703,14 @@ class RemoteConflictCoordinator(
                             return@withRemotePathLock failWithoutReset(transferId, msg)
                         }
 
+                    if (lookupErrno == -9) {
+                        val msg = "Parent folder does not exist yet on TeraBox (safe to upload) — tap Retry to create folder and upload."
+                        AppEventLogger.info(
+                            EventCategory.REMOTE_VERIFY,
+                            "IDENTICAL_REMOTE_FOLDER_MISSING taskId=$transferId source=${ctx.sourceType.tag} trigger=${trigger.tag} errno=-9"
+                        )
+                        return@withRemotePathLock failWithoutReset(transferId, msg)
+                    }
                     if (lookupErrno != 0) {
                         val msg = ops.describeError(lookupErrno)
                         AppEventLogger.warn(

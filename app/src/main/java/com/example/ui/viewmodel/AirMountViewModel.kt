@@ -629,6 +629,30 @@ class AirMountViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun updateOsSafetyReserveMb(mb: Int) {
+        val normalized = com.example.torrent.StorageCapacityMonitor.normalizeReserveMb(mb)
+        viewModelScope.launch(Dispatchers.IO + uiErrorHandler) {
+            prefsRepo.setOsSafetyReserveMb(normalized)
+            val sandboxCapBytes = prefsRepo.preferences.first().torrentSandboxCapMb.toLong().coerceAtLeast(1024L) * 1024L * 1024L
+            com.example.torrent.StorageCapacityMonitor.refresh(
+                sandboxDir = java.io.File(app.filesDir, "torrents"),
+                sandboxCapBytes = sandboxCapBytes,
+                osSafetyReserveMb = normalized
+            )
+            emitMessage("OS Safety Reserve: ${String.format("%.1f GB", normalized / 1024.0)}")
+        }
+    }
+
+    fun updateDownloadAllAtOnceDefault(enabled: Boolean) {
+        viewModelScope.launch(uiErrorHandler) {
+            prefsRepo.setDownloadAllAtOnceDefault(enabled)
+            emitMessage(
+                if (enabled) "Default mode: Download All at Once (qBittorrent Style)"
+                else "Default mode: Sequential"
+            )
+        }
+    }
+
     fun selectTab(tab: AppTab) {
         _explorerOpen.value = false
         _currentTab.value = tab

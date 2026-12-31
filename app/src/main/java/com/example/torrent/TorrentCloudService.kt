@@ -471,6 +471,33 @@ class TorrentCloudService : Service() {
                 val id = intent.getStringExtra(EXTRA_TORRENT_ID) ?: return START_STICKY
                 scope.launch { handleWorkerVerified(id) }
             }
+            ACTION_PAUSE_LOW_REAL_STORAGE -> scope.launch {
+                val torrents = app.database.torrentDao().getAllSync()
+                val snap = StorageCapacityMonitor.snapshot.value
+                val reserveLabel = StorageCapacityMonitor.formatGb(snap.osSafetyReserveBytes)
+                for (t in torrents) {
+                    if (t.stateEnum in listOf(TorrentState.DOWNLOADING, TorrentState.METADATA, TorrentState.QUEUED)) {
+                        synchronized(engineLock) { findHandleUnsafe(t.infoHash.lowercase())?.let { runCatching { it.pause() } } }
+                        app.database.torrentDao().updateState(
+                            t.id,
+                            TorrentState.PAUSED_CAP.name,
+                            "Paused: Low Phone Storage (<$reserveLabel free) — freeing space"
+                        )
+                    }
+                }
+                com.example.workers.AutoSyncCoordinator.triggerSoon(app)
+            }
+            ACTION_RESUME_LOW_REAL_STORAGE -> scope.launch {
+                val torrents = app.database.torrentDao().getAllSync()
+                for (t in torrents) {
+                    if (t.stateEnum == TorrentState.PAUSED_CAP &&
+                        t.errorMessage.contains("Low Phone Storage", ignoreCase = true)
+                    ) {
+                        synchronized(engineLock) { findHandleUnsafe(t.infoHash.lowercase())?.let { runCatching { it.resume() } } }
+                        app.database.torrentDao().updateState(t.id, TorrentState.DOWNLOADING.name, "")
+                    }
+                }
+            }
             ACTION_REMOTE_START -> scope.launch {
                 val prefs = app.preferencesRepository.preferences.first()
                 remoteServer.start(prefs.remoteServerPort)
@@ -1706,6 +1733,7 @@ class TorrentCloudService : Service() {
         app.database.torrentDao().updateState(id, TorrentState.PAUSED.name)
         torrentStallStates.remove(id)
         removeStalledTorrentBadge(id)
+        com.example.workers.AutoSyncCoordinator.triggerSoon(app)
     }
 
     private suspend fun resumeTorrentById(id: String) {
@@ -2385,7 +2413,12 @@ class TorrentCloudService : Service() {
                     )
                 }
                 val snap = extractStatusUnsafe(handle) ?: return@runCatching null
-                Triple(rows, ti.name().ifBlank { t.name } to ti.totalSize(), snap)
+                val resolvedTitle = resolveBestTorrentTitle(
+                    currentName = t.name,
+                    metadataName = ti.name().orEmpty(),
+                    filePaths = rows.map { it.relativePath }
+                )
+                Triple(rows, resolvedTitle to ti.totalSize(), snap)
             }.getOrNull()
         } ?: return
 
@@ -2741,8 +2774,11 @@ class TorrentCloudService : Service() {
                 EventCategory.TORRENT,
                 "[TORRENT_COMPLETION_GUARD] hash=$lowerHash torrent=${t.name} event=ALL_CLOUD_VERIFIED ${verdict.summary()}"
             )
+            com.example.workers.AutoSyncCoordinator.triggerSoon(app)
             return
         }
+
+        com.example.workers.AutoSyncCoordinator.triggerSoon(app)
 
         pauseSeedingForCloudTorrent(t, lowerHash)
         val orderedReady = verdict.readyFiles.sortedWith { a, b ->
@@ -3127,20 +3163,37 @@ class TorrentCloudService : Service() {
         }
 
         val sandboxBytes = computeSandboxBytes()
-        val freeDiskBytes = runCatching { applicationContext.filesDir.usableSpace }.getOrDefault(Long.MAX_VALUE)
-        // Hysteresis prevents rapid pause/resume thrashing
+        val sandboxDir = File(applicationContext.filesDir, "torrents")
+        val configuredCapBytes = prefs.torrentSandboxCapMb.toLong().coerceAtLeast(1024L) * 1024L * 1024L
+        val realStorageSnap = StorageCapacityMonitor.refresh(
+            sandboxDir = sandboxDir,
+            sandboxCapBytes = configuredCapBytes,
+            osSafetyReserveMb = prefs.osSafetyReserveMb,
+            measuredSandboxUsedBytes = sandboxBytes
+        )
+        val freeDiskBytes = realStorageSnap.realDeviceFreeBytes.takeIf { it > 0L }
+            ?: runCatching { applicationContext.filesDir.usableSpace }.getOrDefault(Long.MAX_VALUE)
+        // Hysteresis prevents rapid pause/resume thrashing using the configurable OS Safety Reserve + 512 MB
         val wasLowDisk = pausedForLowDisk
-        if (freeDiskBytes < profile.lowDiskFloorBytes) {
-            pausedForLowDisk = true
-        } else if (freeDiskBytes >= profile.lowDiskResumeBytes) {
-            pausedForLowDisk = false
-        }
+        pausedForLowDisk = realStorageSnap.isLowRealStoragePaused ||
+            StorageCapacityMonitor.shouldPauseForLowRealStorage(
+                realDeviceFreeBytes = freeDiskBytes,
+                osSafetyReserveBytes = maxOf(profile.lowDiskFloorBytes, realStorageSnap.osSafetyReserveBytes),
+                currentlyPaused = pausedForLowDisk
+            )
         val criticallyLowDisk = pausedForLowDisk
         if (criticallyLowDisk && !wasLowDisk) {
-            AppEventLogger.warn(EventCategory.STORAGE, "Low storage (${freeDiskBytes / (1024L * 1024L)} MB free) — pausing torrents safely")
+            AppEventLogger.warn(
+                EventCategory.STORAGE,
+                "[PAUSE_LOW_REAL_STORAGE] free=${StorageCapacityMonitor.formatGb(freeDiskBytes)} reserve=${StorageCapacityMonitor.formatGb(realStorageSnap.osSafetyReserveBytes)} — pausing piece downloads & prioritizing cleanup"
+            )
             DownloadSpeedLogger.recordEvent(torrentName = "Engine (low storage)", note = "PAUSED")
+            com.example.workers.AutoSyncCoordinator.triggerSoon(app)
         } else if (!criticallyLowDisk && wasLowDisk) {
-            AppEventLogger.info(EventCategory.STORAGE, "Storage recovered (${freeDiskBytes / (1024L * 1024L)} MB free) — resuming torrents")
+            AppEventLogger.info(
+                EventCategory.STORAGE,
+                "[RESUME_LOW_REAL_STORAGE] free=${StorageCapacityMonitor.formatGb(freeDiskBytes)} — resuming downloads"
+            )
         }
 
         // Dynamic effective cap: default 6.5 GB (6656 MB), bounded safely by actual free space.
@@ -3376,14 +3429,19 @@ class TorrentCloudService : Service() {
                 hasPendingCloudUpload -> TorrentState.UPLOADING
                 t.downloadToCloud && allCloudUploaded -> TorrentState.COMPLETED
                 !t.downloadToCloud && allDirectVerifiedComplete -> TorrentState.COMPLETED
-                snap.hasMetadata -> TorrentState.DOWNLOADING
+                snap.hasMetadata || activeDbFiles.isNotEmpty() -> TorrentState.DOWNLOADING
                 else -> TorrentState.METADATA
             }
 
+            val resolvedTitle = resolveBestTorrentTitle(
+                currentName = t.name,
+                metadataName = snap.name,
+                filePaths = activeDbFiles.map { it.relativePath }
+            )
             app.database.torrentDao().updateStats(
                 id = t.id,
                 state = nextState.name,
-                name = snap.name.ifBlank { t.name },
+                name = resolvedTitle,
                 total = snap.totalWanted.coerceAtLeast(t.totalBytes),
                 downloaded = snap.totalDone,
                 uploaded = snap.totalPayloadUpload,
@@ -4525,7 +4583,39 @@ class TorrentCloudService : Service() {
         const val ACTION_REMOTE_INVALIDATE_SESSIONS = "com.example.torrent.REMOTE_INVALIDATE_SESSIONS"
         const val ACTION_BOOT_RESUME = "com.example.torrent.BOOT_RESUME"
         const val ACTION_SWITCH_PROFILE = "com.example.torrent.SWITCH_PROFILE"
+        const val ACTION_PAUSE_LOW_REAL_STORAGE = "com.example.torrent.PAUSE_LOW_REAL_STORAGE"
+        const val ACTION_RESUME_LOW_REAL_STORAGE = "com.example.torrent.RESUME_LOW_REAL_STORAGE"
         const val ACTION_STOP_SERVICE = "com.example.torrent.STOP"
+
+        private val PLACEHOLDER_TORRENT_NAME_REGEX = Regex("^(?:Torrent|Magnet)\\s+[0-9a-fA-F]{6,}$", RegexOption.IGNORE_CASE)
+
+        internal fun isPlaceholderTorrentName(name: String): Boolean {
+            val trimmed = name.trim()
+            return trimmed.isBlank() ||
+                PLACEHOLDER_TORRENT_NAME_REGEX.matches(trimmed) ||
+                trimmed.equals("Metadata pending", ignoreCase = true)
+        }
+
+        /**
+         * Resolves the best display title once magnet metadata arrives.
+         * Always replaces placeholder names (e.g., `Torrent b262b203`) with `metadataName`
+         * or the top-level folder / filename from `filePaths`, and never regresses a real title.
+         */
+        internal fun resolveBestTorrentTitle(
+            currentName: String,
+            metadataName: String,
+            filePaths: List<String> = emptyList()
+        ): String {
+            val metaClean = metadataName.trim()
+            if (!isPlaceholderTorrentName(metaClean)) return metaClean
+            val derived = filePaths.firstOrNull { it.isNotBlank() }?.let { first ->
+                val norm = first.replace('\\', '/').trim('/')
+                val top = norm.substringBefore('/')
+                top.trim()
+            }.orEmpty()
+            if (!isPlaceholderTorrentName(derived)) return derived
+            return if (currentName.isNotBlank()) currentName else metaClean
+        }
 
         internal val sessionLock = Any()
         @Volatile

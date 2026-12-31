@@ -681,7 +681,13 @@ data class AppPreferences(
     val diagDetailLevel: String = "INFO",
     val diagMaxStorageMb: Int = 15,
     // Automated Download-to-Cloud Sync Engine (0 = Off/Manual, 30, 60, 300 seconds)
-    val autoSyncIntervalSeconds: Int = 60
+    val autoSyncIntervalSeconds: Int = 60,
+    // Real mobile storage OS safety reserve (presets: 1024, 1536, 2048, 3072 MB)
+    val osSafetyReserveMb: Int = com.example.torrent.StorageCapacityMonitor.DEFAULT_OS_SAFETY_RESERVE_MB,
+    // Optional qBittorrent-style "Download All at Once" default (Sequential remains default)
+    val downloadAllAtOnceDefault: Boolean = false,
+    // Tracks one-time launch sanitization (duplicate queue cleanup & false errno -9 clearing)
+    val launchSanitizationDoneVersion: Int = 0
 ) {
     val hasRemoteServerPin: Boolean
         get() = remoteServerPinHash.isNotBlank() && remoteServerPinSalt.isNotBlank()

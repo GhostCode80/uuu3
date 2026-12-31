@@ -241,13 +241,28 @@ object StallDetector {
                 reason = "speed healthy (${input.dlBps / 1024L} KB/s >= ${input.minSpeedThresholdBps / 1024L} KB/s)"
             )
         }
+        // On low-seed torrents (1..3 peers), never disrupt an actively transferring torrent (dlBps > 0)
+        // with pause/resume cycles that drop fragile seeds.
+        if (input.numPeers in 1..3 && input.dlBps > 0L) {
+            return LowSpeedWatchdogOutput(
+                shouldRestart = false,
+                updatedLowSpeedSinceMs = 0L,
+                reason = "active slow seed transfer (${input.dlBps / 1024L} KB/s, peers=${input.numPeers}) — preserving connection"
+            )
+        }
         val lowSince = if (input.lowSpeedSinceMs > 0L) input.lowSpeedSinceMs else input.nowMs
         val elapsedMs = (input.nowMs - lowSince).coerceAtLeast(0L)
-        if (elapsedMs < input.lowSpeedDurationMs) {
+        // For low-seed torrents (1..3 peers) at 0 B/s, require a full 5+ minutes before any restart.
+        val requiredStallMs = if (input.numPeers in 1..3 && input.dlBps == 0L) {
+            maxOf(input.lowSpeedDurationMs, LOW_SEED_ZERO_BPS_STALL_MS)
+        } else {
+            input.lowSpeedDurationMs
+        }
+        if (elapsedMs < requiredStallMs) {
             return LowSpeedWatchdogOutput(
                 shouldRestart = false,
                 updatedLowSpeedSinceMs = lowSince,
-                reason = "low speed for ${elapsedMs / 1000L}s / ${input.lowSpeedDurationMs / 1000L}s"
+                reason = "low speed for ${elapsedMs / 1000L}s / ${requiredStallMs / 1000L}s"
             )
         }
         // Exponential backoff cooldown when previous restarts already happened
@@ -292,4 +307,6 @@ object StallDetector {
             backoffCooldownMs = nextCooldownMs
         )
     }
+
+    const val LOW_SEED_ZERO_BPS_STALL_MS: Long = 5L * 60L * 1000L
 }

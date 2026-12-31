@@ -332,7 +332,10 @@ fun TorrentsScreen(
                         text = "Downloads",
                         style = MaterialTheme.typography.headlineSmall,
                         color = glass.textPrimary,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "${torrents.size} torrent${if (torrents.size == 1) "" else "s"} • ${activeEngineProfile.label}",
@@ -363,6 +366,47 @@ fun TorrentsScreen(
                             Icon(Icons.Filled.Notifications, contentDescription = "Notifications", tint = glass.textPrimary)
                         }
                     }
+                }
+            }
+            val liveRealStorage by com.example.torrent.StorageCapacityMonitor.snapshot.collectAsStateWithLifecycle()
+            if (liveRealStorage.realDeviceFreeBytes > 0L || capBytes > 0L) {
+                val realFreeLabel = if (liveRealStorage.realDeviceFreeBytes > 0L) {
+                    com.example.torrent.StorageCapacityMonitor.formatGb(liveRealStorage.realDeviceFreeBytes)
+                } else "—"
+                val effectiveLimit = liveRealStorage.effectiveSandboxLimitBytes.takeIf { it > 0L } ?: capBytes
+                val limitLabel = com.example.torrent.StorageCapacityMonitor.formatGb(effectiveLimit)
+                val usedLabel = com.example.torrent.StorageCapacityMonitor.formatGb(sandboxUsedBytes)
+                val statusColor = when {
+                    liveRealStorage.isLowRealStoragePaused -> AirAmber
+                    liveRealStorage.isCappedByDeviceStorage -> AirAmber
+                    else -> glass.textSecondary
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 720.dp)
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Phone Free: $realFreeLabel" + if (liveRealStorage.isLowRealStoragePaused) " (Paused)" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = statusColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Sandbox: $usedLabel / $limitLabel" + if (liveRealStorage.isCappedByDeviceStorage) " (Capped)" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (liveRealStorage.isCappedByDeviceStorage) AirAmber else glass.textSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
             // Segmented Dual Engine Profile Toggle at top of Downloads
@@ -1180,6 +1224,20 @@ private fun AddTorrentDialog(
                             InfoIconButton(topic = HelpTopic.SEQUENTIAL_MODE)
                         }
                         Switch(checked = sequential, onCheckedChange = { sequential = it })
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Download All at Once (qBittorrent Style)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                            Text("Opt-in • bounded by real phone free storage", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = !sequential,
+                            onCheckedChange = { allAtOnce ->
+                                sequential = !allAtOnce
+                                if (allAtOnce) fastestFirst = false
+                            },
+                            modifier = Modifier.testTag("add_torrent_all_at_once_switch")
+                        )
                     }
                 }
             }

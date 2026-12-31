@@ -104,6 +104,9 @@ class AirMountApp : Application() {
             )
             com.example.backup.ProfileBackupManager.cleanupInterruptedBackups(this@AirMountApp)
             runCatching {
+                com.example.workers.AutoSyncCoordinator.runLaunchSanitizationIfNeeded(this@AirMountApp)
+            }
+            runCatching {
                 val prefs = preferencesRepository.preferences.first()
                 BlackBoxLogger.applyConfig(
                     enabled = prefs.diagLoggingEnabled,
